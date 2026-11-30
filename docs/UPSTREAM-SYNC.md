@@ -21,7 +21,7 @@ que o script pode aplicar fica em `docs/UPSTREAM-MAP.toml`.
 |---|---|---|
 | `libs/craft-libs` | `storytold/craft-libs` | `c5a1cbf` (com `vendor/krilla`) |
 | `libs/craft-libs/crates/update` | **`Styx-Studios/local-libs`** (fonte única da suíte) | espelho de `sync.ps1` |
-| `libs/local-ai` | `underworld/local-ai` (BYOK da suíte) | fonte única |
+| `libs/local-ai` | `Styx-Studios-Crates/local-ai` (BYOK da suíte) | fonte única |
 | `libs/egui` | `storytold/egui` | `6d518fc` |
 | `libs/winit` | `storytold/winit` | `a517b38` |
 | `libs/rustls-rustcrypto` | fork da suíte (provider TLS 100% Rust) | `0.0.2-alpha` |
