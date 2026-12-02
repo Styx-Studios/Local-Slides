@@ -208,7 +208,14 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui) {
         }
         {
             ui.add_space(8.0);
-            if task(ui, Icon::CheckForUpdates, "Check", "Check for Updates…", "See whether a newer version of Local Slides is available.", true) {
+            if task(
+                ui,
+                Icon::CheckForUpdates,
+                "Check for Updates…",
+                "Check for Updates…",
+                "See whether a newer version of Local Slides is available.",
+                true,
+            ) {
                 let _ = app.run("app.checkUpdates", json!({}));
             }
         }

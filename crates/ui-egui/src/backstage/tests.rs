@@ -722,6 +722,7 @@ fn about_has_product_links_and_credits_without_account_controls() {
     assert!(h.query_by_label("Source on GitHub").is_some());
     assert!(h.query_by_label("Community discussions on GitHub").is_some());
     assert!(h.query_all_by_label("Appearance").next().is_none(), "the theme lives in Settings");
+    assert!(h.query_all_by_label("Check for Updates…").count() >= 2, "the update card's button and title are both named after its command");
     click_on_page(&h, "Credits");
     h.run_steps(3);
     assert!(h.state().dialog.is_some());

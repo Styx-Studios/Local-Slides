@@ -60,6 +60,13 @@ pub(crate) fn offer_for_test(app: &mut SlideApp, release: craft_update::Release)
     app.updates_rt.updater.offer(release);
 }
 
+#[cfg(test)]
+/// Whether a manual check is waiting for the next tick: what Check for Updates… leaves behind,
+/// before anything reaches the network.
+pub(crate) fn check_pending(app: &SlideApp) -> bool {
+    app.updates_rt.check_requested
+}
+
 pub(crate) fn show(app: &mut SlideApp, ctx: &egui::Context) {
     // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
     let clean = !app.session.documents().iter().any(|d| d.is_dirty());
