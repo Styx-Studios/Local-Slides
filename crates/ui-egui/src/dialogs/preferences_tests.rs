@@ -1,7 +1,7 @@
 //! The Preferences (Options) dialog: controls apply as they change and Cancel, Esc and the
 //! window's close button put the settings back the way they were (#752, reported as #878).
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, Node};
 use localslides_engine::Session;
 use serde_json::json;
@@ -45,6 +45,29 @@ fn pick_theme(h: &mut Harness<'_, SlideApp>, label: &str) {
 
 fn dark(app: &SlideApp) -> bool {
     app.ui.brightness == Brightness::Dark
+}
+
+/// The start-up update check is on by default, shows ticked in Options and can be turned off
+/// there; the change applies at once and Done keeps it.
+#[test]
+fn options_turns_the_update_check_at_startup_off() {
+    use egui::accesskit::Toggled;
+    let mut h = harness();
+    assert!(h.state().ui.check_updates_at_startup, "the check at start is on by default");
+    open_options(&mut h);
+
+    {
+        let check = h.query_by_label("Check for updates at startup").expect("the checkbox is there");
+        assert_eq!(check.accesskit_node().toggled(), Some(Toggled::True), "it shows the preference, on");
+        check.click();
+    }
+    h.run_steps(2);
+    assert!(!h.state().ui.check_updates_at_startup, "the change applies as it is made");
+
+    h.query_by_label("Done").expect("the Done button is there").click();
+    h.run_steps(2);
+    assert!(!h.state().ui.check_updates_at_startup, "Done keeps the setting");
+    assert!(h.state().dialog.is_none(), "and the dialog closes");
 }
 
 /// A checkbox applies as it is toggled and Cancel puts the old value back.

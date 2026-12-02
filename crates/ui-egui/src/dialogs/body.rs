@@ -1442,6 +1442,8 @@ fn dlg_preferences(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         ui.radio_value(units, localslides_geom::Unit::Inches, tl!("Inches"));
         ui.radio_value(units, localslides_geom::Unit::Centimeters, tl!("Centimeters"));
     });
+    // A background request to the release page at start; Help ▸ Check for Updates always works.
+    ui.checkbox(&mut app.ui.check_updates_at_startup, tl!("Check for updates at startup"));
     ui.label(egui::RichText::new(tl!("Editing")).font(theme::bold(13.0)));
     ui.checkbox(&mut app.session.prefs.smart_guides, tl!("Show smart guides"));
     ui.checkbox(&mut app.session.prefs.snap_to_grid, tl!("Snap objects to grid"));
