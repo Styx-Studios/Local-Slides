@@ -96,17 +96,9 @@ Linux x86_64: `.AppImage`, `.deb`, `.rpm`, Arch `.pkg.tar.zst` or `.tar.gz`, plu
 published; their packagers stay in `packaging/`. The packaging scripts also take a Windows
 `x86`/`arm64` build and a Linux `aarch64` cross-build, but no such artifact is published yet.
 
-Release files are signed with [minisign](https://jedisct1.github.io/minisign/), the same key as
-every Local app, and each release publishes a `SHA256SUMS.txt`. If the signing step cannot run, the
-release workflow still publishes the files, without signatures and with a warning in its log, so
-check that a `.minisig` sits next to the file you download. To check a file:
-
-```sh
-minisign -Vm <file> -P RWTqN+hTTCFbDCGCA1cEJRLp2FSluxIUiJfqdoAYwkwNNVH5MTYH8qSN
-```
-
-The public key is also in [packaging/minisign.pub](packaging/minisign.pub). The in-app updater
-verifies the minisign signature too, but for now a bad signature is only logged, not refused.
+Each release has a `SHA256SUMS.txt` with the SHA-256 of every file. To check a download, compare
+its hash with the file's line there (`sha256sum <file>` on Linux, `Get-FileHash <file>` in
+PowerShell). The in-app updater makes the same check and refuses a file that doesn't match.
 
 ## Where it comes from
 
@@ -177,7 +169,7 @@ and embedded by the build.
 
 Local Slides follows the same rules as every Local app: local files and no account, Rust only
 (including the UI and the cryptography), one self-contained repository per app, forks with selective
-sync, governed dependencies, signed releases built from a tag, optional AI with your own provider,
+sync, governed dependencies, releases built from a tag, optional AI with your own provider,
 and MCP so agents can use the app. Most of the code is written by AI coding agents (Claude Code and
 OpenCode) from written plans, reviewed by the maintainer and held to the same checks and CI. The
 reasons for each decision:
