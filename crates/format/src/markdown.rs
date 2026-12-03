@@ -124,11 +124,8 @@ pub(crate) fn inline_runs(text: &str) -> Vec<Run> {
         let any_on = (mark.bold && on.bold) || (mark.italic && on.italic);
         let word = |ch: Option<char>| ch.is_some_and(char::is_alphanumeric);
         let closes = len <= 3 && all_on && before.is_some_and(|b| !b.is_whitespace()) && (c == '*' || !word(after));
-        let opens = len <= 3
-            && !any_on
-            && after.is_some_and(|a| !a.is_whitespace())
-            && (c == '*' || !word(before))
-            && has_closer(&chars, i + len, c, len);
+        let opens =
+            len <= 3 && !any_on && after.is_some_and(|a| !a.is_whitespace()) && (c == '*' || !word(before)) && has_closer(&chars, i + len, c, len);
         if closes || opens {
             flush(&mut runs, &mut buf, on);
             if mark.bold {
@@ -188,11 +185,10 @@ mod tests {
         assert_eq!(shape(&inline_runs("a *b* c")), [("a ", false, false), ("b", false, true), (" c", false, false)]);
         assert_eq!(shape(&inline_runs("__x__ and _y_")), [("x", true, false), (" and ", false, false), ("y", false, true)]);
         assert_eq!(shape(&inline_runs("***both*** done")), [("both", true, true), (" done", false, false)]);
-        assert_eq!(shape(&inline_runs("**bold *and italic* inside**")), [
-            ("bold ", true, false),
-            ("and italic", true, true),
-            (" inside", true, false)
-        ]);
+        assert_eq!(
+            shape(&inline_runs("**bold *and italic* inside**")),
+            [("bold ", true, false), ("and italic", true, true), (" inside", true, false)]
+        );
     }
 
     #[test]
