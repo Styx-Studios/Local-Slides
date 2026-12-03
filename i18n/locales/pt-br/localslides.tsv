@@ -226,7 +226,6 @@
 	Artistic Effects	Efeitos artísticos
 	As One Object	Como um objeto
 	As:	Como:
-	Ask about the deck, or about anything.	Pergunte sobre a apresentação ou sobre qualquer assunto.
 	At	Em
 	Audio	Áudio
 	Audio from File…	Áudio de arquivo…
@@ -2106,3 +2105,10 @@ app	Exit	Sair
 	◉ on	◉ ativado
 	✏ on	✏ ativado
 	More tabs	Mais abas
+	Ask about the deck, or ask for slides to insert.	Pergunte sobre a apresentação ou peça slides para inserir.
+	Insert {count} slides	Inserir {count} slides
+	Replace the deck with these {count} slides	Substituir a apresentação por estes {count} slides
+	1 slide inserted from the answer.	1 slide inserido a partir da resposta.
+	{count} slides inserted from the answer.	{count} slides inseridos a partir da resposta.
+	There is no answer to insert.	Não há resposta para inserir.
+	The answer has no slide text.	A resposta não tem texto de slide.

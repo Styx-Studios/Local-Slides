@@ -38,7 +38,7 @@ the path to "ready for real work".
 | `.deckcraft` (native; also `.slidecraft`) | yes | yes, losslessly |
 | `.thmx` (Office theme) | colors, fonts and effects only (Design › Browse for Themes…) | no |
 | Macro PPTX (`.pptm`/`.potm`/`.ppsm`), `.ppt` 97–2003, `.odp` | no | no |
-| Outline `.txt`/`.rtf`/`.md` | yes (titles become slides, items become bullets) | `.txt`/`.rtf`/`.md` |
+| Outline `.txt`/`.rtf`/`.md` | yes (titles become slides, items become bullets; in `.md`, bold and italic stay formatting) | `.txt`/`.rtf`/`.md` |
 | PDF | — | yes (slides, notes, handouts); the slide art goes in rasterized |
 | PNG/JPEG per slide | — | yes (with optional transparent background) |
 | Animated GIF of the deck | — | yes (transitions and animations do not enter) |

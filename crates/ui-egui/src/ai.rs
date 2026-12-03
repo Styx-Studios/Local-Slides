@@ -64,6 +64,15 @@ const BUDGET_CHARS: usize = 20_000;
 /// The most slides the outline names (a huge deck is cut, never refused).
 const OUTLINE_SLIDES: usize = 40;
 
+/// Where the chat's answer goes in the deck.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Insert {
+    /// New slides right after the one in view.
+    AfterCurrent,
+    /// The answer's slides in place of the whole deck.
+    ReplaceDeck,
+}
+
 /// The chat request in flight: the worker's channel and the flag that drops a stopped answer.
 struct ChatRunning {
     rx: Receiver<Event>,
@@ -262,16 +271,43 @@ impl Ai {
         self.chat_running = None;
     }
 
-    /// Inserts the last answer as a new slide at the end of the deck: the first line is the title,
-    /// the rest are the body's bullets (one command, one undo step, nothing overwritten).
-    fn insert_answer(&mut self, session: &mut Session) -> bool {
-        let Some(answer) = self.chat.last_answer().map(str::trim).map(str::to_string) else { return false };
-        if answer.is_empty() || session.active().is_none() {
-            return false;
-        }
-        let at = deck_len(session);
-        let (title, body) = split_answer(&answer);
-        session.execute("slide.new", &json!({ "layout": "titleAndContent", "title": title, "body": body, "at": at })).is_ok()
+    /// Puts the last answer into the deck as real slides, read as a Markdown outline (each heading
+    /// a slide, list items bullets, bold and italic as formatting): after the current slide, or in
+    /// place of every slide. One undo step either way. How many slides it made, or why it could
+    /// not.
+    pub(crate) fn insert_answer(&mut self, session: &mut Session, how: Insert) -> Result<usize, String> {
+        let outline = self.chat.last_answer().and_then(answer_outline).ok_or_else(|| tl!("There is no answer to insert.").to_string())?;
+        let Some(doc) = session.active() else { return Err(tl!("Open a presentation first.").into()) };
+        let (old, current) = (doc.doc.slides.len(), doc.selection.slide);
+        let label = match how {
+            Insert::AfterCurrent => "AI: insert slides",
+            Insert::ReplaceDeck => "AI: replace the deck",
+        };
+        let made = session
+            .grouped(label, |s| {
+                if how == Insert::ReplaceDeck && old > 0 {
+                    // The new slides go after the last old one, then the old ones go.
+                    s.execute("slide.go", &json!({ "index": old - 1 }))?;
+                }
+                let made = s.execute("slide.fromOutline", &json!({ "text": outline, "markdown": true }))?["slides"].as_u64().unwrap_or(0);
+                if made == 0 {
+                    return Err(localslides_engine::EngineError::Other(tl!("The answer has no slide text.").into()));
+                }
+                if how == Insert::ReplaceDeck {
+                    for _ in 0..old {
+                        s.execute("slide.delete", &json!({ "index": 0 }))?;
+                    }
+                }
+                Ok(made as usize)
+            })
+            .map_err(|e| e.to_string())?;
+        // The first new slide in view (a selection move: not part of the undo step).
+        let first = match how {
+            Insert::AfterCurrent => current + 1,
+            Insert::ReplaceDeck => 0,
+        };
+        let _ = session.execute("slide.go", &json!({ "index": first }));
+        Ok(made)
     }
 
     /// Polls the workers and the model fetch; applies a finished outcome. Returns true when a
@@ -652,11 +688,21 @@ pub(crate) fn chat_panel(app: &mut SlideApp, ui: &mut Ui) {
     app.ai.chat.set_context(chat_context(&mut app.session));
     let model = app.ai.model().to_string();
     let ready = app.ai.ready();
-    let labels = chat_labels(&model, ready);
+    // The buttons say what they will do with the last answer: how many slides it makes.
+    let slides = app.ai.chat.last_answer().and_then(answer_outline).map(|outline| localslides_engine::markdown_slide_count(&outline));
+    let insert = insert_label(slides.unwrap_or(1));
+    let labels = chat_labels(&model, ready, &insert);
+    let mut notice = None;
     egui::Panel::right("ai-chat").resizable(true).default_size(360.0).max_size(560.0).show(ui, |ui| {
         let strip = app.ai.strip.show(ui, ai_ui::StripLabels { stop: tl!("Stop"), dismiss: tl!("Dismiss") });
         if strip == ai_ui::StripAction::Stop {
             app.ai.chat_stop();
+        }
+        // An answer written as slides can also take the deck's place (one undo step, like Insert).
+        if let Some(count) = slides.filter(|_| !app.ai.busy())
+            && ui.button(crate::i18n::tr_fmt("Replace the deck with these {count} slides", &[("count", &count.to_string())])).clicked()
+        {
+            notice = Some(inserted(app.ai.insert_answer(&mut app.session, Insert::ReplaceDeck)));
         }
         ui.separator();
         match app.ai.chat.show(ui, &labels) {
@@ -669,9 +715,7 @@ pub(crate) fn chat_panel(app: &mut SlideApp, ui: &mut Ui) {
             }
             ai_ui::ChatAction::Stop => app.ai.chat_stop(),
             ai_ui::ChatAction::Clear => app.ai.chat.clear(),
-            ai_ui::ChatAction::Insert => {
-                app.ai.insert_answer(&mut app.session);
-            }
+            ai_ui::ChatAction::Insert => notice = Some(inserted(app.ai.insert_answer(&mut app.session, Insert::AfterCurrent))),
             ai_ui::ChatAction::Settings => app.ai.settings_open = true,
             ai_ui::ChatAction::Close => {
                 app.ai.chat_stop();
@@ -679,13 +723,35 @@ pub(crate) fn chat_panel(app: &mut SlideApp, ui: &mut Ui) {
             }
         }
     });
+    if let Some(notice) = notice {
+        app.set_status(notice);
+    }
+}
+
+/// What the status bar says after an insert: how many slides went in, or why none did.
+fn inserted(result: Result<usize, String>) -> String {
+    match result {
+        Ok(1) => tl!("1 slide inserted from the answer.").to_string(),
+        Ok(count) => crate::i18n::tr_fmt("{count} slides inserted from the answer.", &[("count", &count.to_string())]),
+        Err(error) => error,
+    }
+}
+
+/// The insert button's words: what it will put after the current slide.
+fn insert_label(count: usize) -> String {
+    if count <= 1 { tl!("Insert as a slide").to_string() } else { crate::i18n::tr_fmt("Insert {count} slides", &[("count", &count.to_string())]) }
 }
 
 /// The system prompt: the app's vocabulary and what an answer may not claim (model-facing text).
-const SYSTEM_PROMPT: &str = "You are an assistant inside a presentation app. The deck's outline \
-     travels as context. Answer in the language of the question, plainly and briefly, the way a \
-     slide reads. You cannot change the deck: when the user wants new slides, say what they should \
-     say and let them use the app's own AI actions. Never claim you changed a slide.";
+const SYSTEM_PROMPT: &str = "You are an assistant inside a presentation app: your last answer can \
+     go into the deck with one click, as real slides, not as chat text. The deck's outline travels \
+     as context. Answer in the language of the question, plainly and briefly, the way a slide reads. \
+     When the user wants slides (new ones, or the presentation redone), answer with just a Markdown \
+     outline: one # heading per slide (its title), - bullets under it for the body (indent two \
+     spaces for a sub-bullet), **bold** and *italic* where they help. No remarks before or after it \
+     and no code block around it. The user then inserts those slides after the current one, or \
+     replaces the deck with them. You cannot edit the deck yourself; never claim you changed a \
+     slide.";
 
 /// The deck's outline as the panel's context: one line per slide, within budget.
 fn chat_context(session: &mut Session) -> Option<ai_ui::ContextSource> {
@@ -734,7 +800,7 @@ fn chip(info: &ai_ui::ContextInfo) -> String {
 }
 
 /// The chat labels, in the app's language (the app's interface is English).
-fn chat_labels<'a>(model: &'a str, ready: bool) -> ai_ui::ChatLabels<'a> {
+fn chat_labels<'a>(model: &'a str, ready: bool, insert: &'a str) -> ai_ui::ChatLabels<'a> {
     ai_ui::ChatLabels {
         title: tl!("AI assistant"),
         not_configured: if ready { "" } else { tl!("Configure a connection first.") },
@@ -744,10 +810,10 @@ fn chat_labels<'a>(model: &'a str, ready: bool) -> ai_ui::ChatLabels<'a> {
         close: tl!("Close"),
         send: tl!("Send"),
         stop: tl!("Stop"),
-        insert: tl!("Insert as a slide"),
+        insert,
         retry: tl!("Retry"),
         dismiss: tl!("Dismiss"),
-        empty: tl!("Ask about the deck, or about anything."),
+        empty: tl!("Ask about the deck, or ask for slides to insert."),
         input_hint: if ready { tl!("Write to the assistant.") } else { tl!("Configure a connection first.") },
         chip: &chip,
         model,
@@ -785,12 +851,26 @@ fn spawn_stream(
     Ok((rx, cancelled))
 }
 
-/// The answer as one slide: the first line is the title, the rest the body's bullets.
-fn split_answer(answer: &str) -> (String, String) {
-    let mut lines = answer.lines().map(str::trim).filter(|line| !line.is_empty());
+/// The answer as a Markdown outline the engine reads (`slide.fromOutline`): without a code fence
+/// around it, and, when it has no heading, as one slide whose title is its first line. `None` for
+/// an empty answer.
+fn answer_outline(answer: &str) -> Option<String> {
+    let mut text = answer.trim();
+    if let Some(fenced) = text.strip_prefix("```") {
+        // The fence's info string (```markdown) is not text; neither is the closing fence.
+        let body = fenced.split_once('\n').map_or("", |(_, rest)| rest);
+        text = body.trim_end().strip_suffix("```").unwrap_or(body).trim();
+    }
+    if text.is_empty() {
+        return None;
+    }
+    if localslides_engine::markdown_slide_count(text) > 0 {
+        return Some(text.to_string());
+    }
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
     let title = lines.next().map(clean_line).unwrap_or_default();
-    let body = lines.map(clean_line).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
-    (title, body)
+    let body: Vec<&str> = lines.collect();
+    Some(format!("# {title}\n{}", body.join("\n")))
 }
 
 /// A line without its Markdown list/heading marks (a slide body is text, not Markdown).
@@ -1195,11 +1275,111 @@ mod tests {
         let before = slide_count(&session);
         let mut ai = ai();
         ai.chat.push_answer("Energia\n- Fotossíntese\n- Respiração");
-        assert!(ai.insert_answer(&mut session));
+        assert_eq!(ai.insert_answer(&mut session, Insert::AfterCurrent), Ok(1));
         assert_eq!(slide_count(&session), before + 1);
         let at = before;
         assert_eq!(placeholder_text(&mut session, at, "title").as_deref(), Some("Energia"));
         assert_eq!(placeholder_text(&mut session, at, "body").as_deref(), Some("Fotossíntese\nRespiração"));
+    }
+
+    /// An answer written as a Markdown outline, the way the system prompt asks for slides: a
+    /// remark before the first heading, three headings, bullets with bold and italic.
+    const OUTLINE: &str = "Here is the deck:\n\n# Photosynthesis\n- Light becomes **sugar**\n- It needs *water*\n\n## Inputs\n- Sunlight\n- \
+                           Carbon dioxide\n\n## Outputs\n- Oxygen\n- **Glucose** for the plant\n";
+
+    /// The runs of slide `index`'s body placeholder, paragraph by paragraph.
+    fn body_runs(session: &Session, index: usize) -> Vec<Vec<localslides_engine::model::text::Run>> {
+        let slide = &session.doc().unwrap().doc.slides[index];
+        slide
+            .shapes
+            .iter()
+            .filter(|shape| shape.ph_type().is_some_and(|kind| !kind.is_title()))
+            .filter_map(|shape| shape.text.as_ref())
+            .flat_map(|text| text.paragraphs.iter().map(|para| para.runs.clone()))
+            .collect()
+    }
+
+    /// The chat's insert button turns a Markdown outline into real slides after the current one:
+    /// one per heading, the bullets in the body, `**bold**` as a bold run (no asterisks left), and
+    /// Ctrl+Z takes the whole insert back in one step.
+    #[test]
+    fn the_insert_button_turns_an_outline_into_slides_in_one_undo_step() {
+        use egui_kittest::kittest::Queryable;
+        let mut session = deck();
+        session.execute("slide.new", &json!({ "title": "Old two", "body": "Kept" })).unwrap();
+        session.execute("slide.go", &json!({ "index": 0 })).unwrap();
+        let before = slide_count(&session);
+        let titles_before: Vec<String> = session.doc().unwrap().doc.slides.iter().map(|slide| slide.title()).collect();
+        let mut app = crate::SlideApp::new(session, crate::Services::default());
+        app.ai.connection =
+            Some(Connection { id: "qa".into(), provider: "custom".into(), label: "QA".into(), base_url: String::new(), model: "qa-model".into() });
+        app.ai.chat_open = true;
+        app.ai.chat.push_answer(OUTLINE);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut crate::SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_label("Insert 3 slides").click();
+        h.run_steps(4);
+        {
+            let session = &h.state().session;
+            assert_eq!(slide_count(session), before + 3);
+            let titles: Vec<String> = session.doc().unwrap().doc.slides.iter().map(|slide| slide.title()).collect();
+            assert_eq!(titles[1..4], ["Photosynthesis", "Inputs", "Outputs"], "after the current slide: {titles:?}");
+            assert_eq!(titles[4], "Old two", "the slide after the current one moves down");
+            let first = body_runs(session, 1);
+            let texts: Vec<String> = first.iter().map(|runs| runs.iter().map(|run| run.text.as_str()).collect()).collect();
+            assert_eq!(texts, ["Light becomes sugar", "It needs water"]);
+            let bold = first[0].iter().find(|run| run.text == "sugar").expect("a run of its own");
+            assert_eq!(bold.props.bold, Some(true));
+            let italic = first[1].iter().find(|run| run.text == "water").expect("a run of its own");
+            assert_eq!(italic.props.italic, Some(true));
+            assert_eq!(session.doc().unwrap().selection.slide, 1, "the first new slide is in view");
+        }
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(4);
+        let session = &h.state().session;
+        let titles: Vec<String> = session.doc().unwrap().doc.slides.iter().map(|slide| slide.title()).collect();
+        assert_eq!(titles, titles_before, "Ctrl+Z restores the deck");
+    }
+
+    /// "Replace the deck" swaps every slide for the outline's, as one undo step.
+    #[test]
+    fn replace_the_deck_swaps_every_slide_in_one_undo_step() {
+        let mut session = deck();
+        session.execute("slide.new", &json!({ "title": "Old two", "body": "Gone" })).unwrap();
+        let undo_before = undo_steps(&session);
+        let mut ai = ai();
+        ai.chat.push_answer(OUTLINE);
+        assert_eq!(ai.insert_answer(&mut session, Insert::ReplaceDeck), Ok(3));
+        let titles: Vec<String> = session.doc().unwrap().doc.slides.iter().map(|slide| slide.title()).collect();
+        assert_eq!(titles, ["Photosynthesis", "Inputs", "Outputs"]);
+        assert_eq!(undo_steps(&session), undo_before + 1, "one undo step");
+        assert_eq!(session.doc().unwrap().selection.slide, 0);
+    }
+
+    /// An answer in a code fence is still an outline (the fence is not slide text).
+    #[test]
+    fn a_fenced_outline_is_read_without_its_fence() {
+        let mut session = deck();
+        let before = slide_count(&session);
+        let mut ai = ai();
+        ai.chat.push_answer("```markdown\n# One\n- a\n# Two\n- b\n```");
+        assert_eq!(ai.insert_answer(&mut session, Insert::AfterCurrent), Ok(2));
+        assert_eq!(slide_count(&session), before + 2);
+        assert_eq!(placeholder_text(&mut session, 2, "body").as_deref(), Some("b"));
+    }
+
+    /// The system prompt says the output goes into the deck and how an outline is written.
+    #[test]
+    fn the_system_prompt_says_the_output_goes_into_the_deck() {
+        assert!(SYSTEM_PROMPT.contains("into the deck"));
+        assert!(SYSTEM_PROMPT.contains("Markdown outline"));
+        assert!(!SYSTEM_PROMPT.contains("You cannot change the deck: when"));
     }
 
     /// With no deck open and no answer there is nothing to insert.
@@ -1208,7 +1388,7 @@ mod tests {
         let mut session = deck();
         let before = slide_count(&session);
         let mut ai = ai();
-        assert!(!ai.insert_answer(&mut session));
+        assert!(ai.insert_answer(&mut session, Insert::AfterCurrent).is_err());
         assert_eq!(slide_count(&session), before);
     }
 

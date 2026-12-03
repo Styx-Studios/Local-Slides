@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
+pub use localslides_format::markdown_slide_count;
 pub use localslides_geom as geom;
 pub use localslides_media as media;
 pub use localslides_model as model;
