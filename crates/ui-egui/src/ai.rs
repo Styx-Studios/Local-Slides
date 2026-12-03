@@ -1501,9 +1501,15 @@ mod tests {
         for (name, brightness) in [("light", crate::theme::Brightness::Light), ("dark", crate::theme::Brightness::Dark)] {
             let mut a = app(brightness);
             a.ai.chat_open = true;
-            a.ai.chat.push_answer("The deck has **two** slides.\n\n- Fotossíntese\n- Luz");
+            a.ai.chat.push_answer(OUTLINE);
             let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(draw, a);
             save(&mut h, &format!("ai-chat-{name}"));
+            // The outline goes in: three slides after the current one, the first in view.
+            {
+                use egui_kittest::kittest::Queryable;
+                h.get_by_label("Insert 3 slides").click();
+            }
+            save(&mut h, &format!("ai-chat-inserted-{name}"));
 
             let mut b = app(brightness);
             b.ai.settings_open = true;
