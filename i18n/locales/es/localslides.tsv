@@ -402,6 +402,7 @@
 	Check Accessibility	Comprobar accesibilidad
 	Check for Issues	Buscar problemas
 	Check for Updates…	Buscar actualizaciones…
+	Check for updates at startup	Buscar actualizaciones al abrir
 	Checkerboard	Tablero de ajedrez
 	Chevron	Cheurón
 	Chime	Campanilla
@@ -919,6 +920,7 @@ app	Exit	Salir
 	Height (in):	Alto (pulg.):
 	Height ({unit}):	Alto ({unit}):
 	Height:	Alto:
+	Help	Ayuda
 	Heptagon	Heptágono
 	Hex D	Hex. abajo
 	Hex L	Hex. izquierda

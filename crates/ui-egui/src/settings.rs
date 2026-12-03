@@ -141,6 +141,20 @@ mod tests {
         save(&d.join("blocked"), &ui, &prefs);
     }
 
+    #[test]
+    fn the_check_at_startup_is_on_for_an_older_file_and_survives_being_off() {
+        // A `ui.json` written before the option existed: the missing field takes its default, on.
+        let d = dir("update-check");
+        std::fs::write(d.join(UI_FILE), r#"{"zoom": 1.5}"#).unwrap();
+        let ui = load(&d).0.expect("an older file still loads");
+        assert!(ui.check_updates_at_startup, "an older settings file opens with the check at start on");
+
+        let off = UiState { check_updates_at_startup: false, ..Default::default() };
+        save(&d, &off, &Prefs::default());
+        let ui = load(&d).0.expect("the file it saved loads");
+        assert!(!ui.check_updates_at_startup, "the option off is what comes back");
+    }
+
     /// The window opens with the worst `ui.json` values once they are sanitized; a zoom of
     /// 10,000 % used to panic in egui and 1e30 exhausted memory at start-up.
     #[test]

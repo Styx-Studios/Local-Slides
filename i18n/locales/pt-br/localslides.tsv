@@ -402,6 +402,7 @@
 	Check Accessibility	Verificar acessibilidade
 	Check for Issues	Verificar problemas
 	Check for Updates…	Verificar atualizações…
+	Check for updates at startup	Verificar atualizações ao abrir
 	Checkerboard	Tabuleiro de xadrez
 	Chevron	Divisa
 	Chime	Sino
@@ -919,6 +920,7 @@ app	Exit	Sair
 	Height (in):	Altura (pol.):
 	Height ({unit}):	Altura ({unit}):
 	Height:	Altura:
+	Help	Ajuda
 	Heptagon	Heptágono
 	Hex D	Hex. baixo
 	Hex L	Hex. esquerda

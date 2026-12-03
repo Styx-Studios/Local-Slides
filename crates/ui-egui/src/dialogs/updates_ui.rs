@@ -27,6 +27,12 @@ pub(crate) fn enable(app: &mut SlideApp) {
     app.updates_rt.enabled = true;
 }
 
+/// Whether the check at start runs: the option, on by default. The decision is a function of its
+/// own because really calling the check goes to the network, which tests don't.
+pub(crate) fn checks_at_start(ui: &crate::UiState) -> bool {
+    ui.check_updates_at_startup
+}
+
 /// Help > Check for Updates…: runs a check and reports the outcome either way.
 pub(crate) fn request_check(app: &mut SlideApp) {
     if !matches!(app.updates_rt.updater.status(), Status::Checking) {
@@ -36,10 +42,13 @@ pub(crate) fn request_check(app: &mut SlideApp) {
 }
 
 pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
+    // The desktop host's lock (`enabled`) and the user's option both have to allow the start-up
+    // check; the option is read before the runtime is borrowed.
+    let at_start = checks_at_start(&app.ui);
     let rt = &mut app.updates_rt;
     if std::mem::take(&mut rt.check_requested) {
         rt.updater.check_now(ctx);
-    } else if rt.enabled {
+    } else if rt.enabled && at_start {
         rt.updater.check_at_start(ctx);
     }
     rt.updater.tick(ctx);
@@ -49,6 +58,13 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
 /// Offers `release` as the background check does, so a test can measure the card.
 pub(crate) fn offer_for_test(app: &mut SlideApp, release: craft_update::Release) {
     app.updates_rt.updater.offer(release);
+}
+
+#[cfg(test)]
+/// Whether a manual check is waiting for the next tick: what Check for Updates… leaves behind,
+/// before anything reaches the network.
+pub(crate) fn check_pending(app: &SlideApp) -> bool {
+    app.updates_rt.check_requested
 }
 
 pub(crate) fn show(app: &mut SlideApp, ctx: &egui::Context) {
@@ -73,6 +89,14 @@ pub(crate) fn show(app: &mut SlideApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_check_at_start_follows_the_option() {
+        let on = crate::UiState::default();
+        assert!(checks_at_start(&on), "the check at start is on by default");
+        let off = crate::UiState { check_updates_at_startup: false, ..Default::default() };
+        assert!(!checks_at_start(&off), "turning the option off stops the check at start");
+    }
 
     #[test]
     fn an_offered_release_opens_the_prompt() {

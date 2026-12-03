@@ -19,6 +19,7 @@ mod chart;
 mod design;
 mod draw;
 mod galleries;
+mod help;
 mod home;
 mod insert;
 mod masters;
@@ -44,6 +45,7 @@ use design::design;
 pub use design::paint_theme_tile;
 use draw::draw;
 pub use galleries::{cref_param, effects_menu, outline_menu, paint_preset, shapes_gallery};
+use help::help;
 pub use home::font_families;
 use home::home;
 use insert::insert;
@@ -119,7 +121,7 @@ fn contextual(app: &SlideApp) -> Vec<&'static str> {
     v
 }
 
-const TABS: [&str; 11] = ["Home", "AI", "Insert", "Draw", "Design", "Transitions", "Animations", "Slide Show", "Record", "Review", "View"];
+const TABS: [&str; 12] = ["Home", "AI", "Insert", "Draw", "Design", "Transitions", "Animations", "Slide Show", "Record", "Review", "View", "Help"];
 
 /// Tab row and the ribbon card.
 pub fn show(app: &mut SlideApp, ui: &mut Ui) {
@@ -266,6 +268,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                         "Record" => record(app, ui),
                         "Review" => review(app, ui),
                         "View" => view(app, ui),
+                        "Help" => help(app, ui),
                         "Shape Format" => shape_format(app, ui),
                         "Picture Format" => picture_format(app, ui),
                         "Table Design" => table_design(app, ui),
@@ -467,6 +470,9 @@ mod tests {
 #[cfg(test)]
 mod effects_tests;
 pub mod qat;
+
+#[cfg(test)]
+mod help_tests;
 
 #[cfg(test)]
 mod master_layout_tests;

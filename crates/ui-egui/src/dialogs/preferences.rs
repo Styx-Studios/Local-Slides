@@ -7,6 +7,7 @@ pub(super) fn preferences_snapshot(app: &SlideApp) -> Value {
         "system": app.ui.system_theme,
         "language": app.ui.language,
         "uiScale": app.ui.ui_scale,
+        "updateChecks": app.ui.check_updates_at_startup,
         "prefs": serde_json::to_value(&app.session.prefs).unwrap_or(Value::Null),
     })
 }
@@ -29,6 +30,9 @@ pub(super) fn restore_preferences(app: &mut SlideApp, d: &Dialog) {
     }
     if let Some(scale) = before.get("uiScale").and_then(Value::as_f64) {
         app.ui.ui_scale = scale as f32;
+    }
+    if let Some(on) = before.get("updateChecks").and_then(Value::as_bool) {
+        app.ui.check_updates_at_startup = on;
     }
     if let Some(prefs) = before.get("prefs").and_then(|p| serde_json::from_value(p.clone()).ok()) {
         app.session.prefs = prefs;
