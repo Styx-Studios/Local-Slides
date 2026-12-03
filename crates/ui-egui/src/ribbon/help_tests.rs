@@ -102,8 +102,17 @@ fn the_help_tab_fits_the_narrow_window() {
 #[ignore = "visual QA: renders the Help tab to PNGs for review"]
 fn renders_the_help_tab_for_visual_qa() {
     for (name, brightness) in [("light", crate::theme::Brightness::Light), ("dark", crate::theme::Brightness::Dark)] {
-        let mut h = harness("Help");
-        h.state_mut().ui.brightness = brightness;
+        // The theme is read when the window starts: set it before the first frame.
+        let mut app = SlideApp::new(Session::with_new(), Services::default());
+        app.ui.tab = "Help".into();
+        app.ui.brightness = brightness;
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
         h.run_steps(3);
         let image = h.render().expect("render");
         let path = std::env::temp_dir().join(format!("localslides-help-tab-{name}.png"));
