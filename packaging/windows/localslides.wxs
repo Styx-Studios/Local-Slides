@@ -67,6 +67,42 @@
           Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
     </UI>
 
+    <!-- .pptx belongs to Local Slides while it is installed (João, 2026-12-03), so Explorer's New
+         menu offers New › Local Slides Presentation (ShellNew, under LocalSlides.Presentation below),
+         even where PowerPoint or another app had it. The class it had before (the default value of
+         Software\Classes\.pptx in this install's hive: HKLM per machine, HKCU per user) is kept
+         under Software\Anon5T4R\LocalSlides as PptxPreviousClass and given back on uninstall. An
+         upgrade keeps the value the first install saved, never LocalSlides.Presentation itself. -->
+    <Property Id="PPTXCLASSLM"><RegistrySearch Root="HKLM" Key="Software\Classes\.pptx" Type="raw" /></Property>
+    <Property Id="PPTXCLASSCU"><RegistrySearch Root="HKCU" Key="Software\Classes\.pptx" Type="raw" /></Property>
+    <Property Id="PPTXSAVEDLM"><RegistrySearch Root="HKLM" Key="Software\Anon5T4R\LocalSlides" Name="PptxPreviousClass" Type="raw" /></Property>
+    <Property Id="PPTXSAVEDCU"><RegistrySearch Root="HKCU" Key="Software\Anon5T4R\LocalSlides" Name="PptxPreviousClass" Type="raw" /></Property>
+    <SetProperty Id="PPTXPREVIOUS" Action="PptxPreviousSavedMachine" Value="[PPTXSAVEDLM]" After="AppSearch" Sequence="both"
+        Condition="ALLUSERS = 1 AND PPTXSAVEDLM" />
+    <SetProperty Id="PPTXPREVIOUS" Action="PptxPreviousClassMachine" Value="[PPTXCLASSLM]" After="PptxPreviousSavedMachine" Sequence="both"
+        Condition="ALLUSERS = 1 AND NOT PPTXSAVEDLM AND PPTXCLASSLM AND PPTXCLASSLM &lt;&gt; &quot;LocalSlides.Presentation&quot;" />
+    <SetProperty Id="PPTXPREVIOUS" Action="PptxPreviousSavedUser" Value="[PPTXSAVEDCU]" After="PptxPreviousClassMachine" Sequence="both"
+        Condition="NOT ALLUSERS = 1 AND PPTXSAVEDCU" />
+    <SetProperty Id="PPTXPREVIOUS" Action="PptxPreviousClassUser" Value="[PPTXCLASSCU]" After="PptxPreviousSavedUser" Sequence="both"
+        Condition="NOT ALLUSERS = 1 AND NOT PPTXSAVEDCU AND PPTXCLASSCU AND PPTXCLASSCU &lt;&gt; &quot;LocalSlides.Presentation&quot;" />
+    <!-- Uninstall (not the removal half of an upgrade): RemoveRegistryValues has deleted
+         LocalSlides.Presentation as the .pptx class; reg.exe writes the saved class back. Nothing
+         saved means .pptx had no class, and none is left. -->
+    <SetProperty Id="RestorePptxClassMachine" Value="&quot;[SystemFolder]reg.exe&quot; add &quot;HKLM\Software\Classes\.pptx&quot; /ve /t REG_SZ /d &quot;[PPTXPREVIOUS]&quot; /f"
+        Before="RestorePptxClassMachine" Sequence="execute" />
+    <CustomAction Id="RestorePptxClassMachine" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+        Execute="deferred" Impersonate="no" Return="ignore" />
+    <SetProperty Id="RestorePptxClassUser" Value="&quot;[SystemFolder]reg.exe&quot; add &quot;HKCU\Software\Classes\.pptx&quot; /ve /t REG_SZ /d &quot;[PPTXPREVIOUS]&quot; /f"
+        Before="RestorePptxClassUser" Sequence="execute" />
+    <CustomAction Id="RestorePptxClassUser" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec"
+        Execute="deferred" Impersonate="yes" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RestorePptxClassMachine" After="RemoveRegistryValues"
+          Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PPTXPREVIOUS AND ALLUSERS = 1" />
+      <Custom Action="RestorePptxClassUser" After="RestorePptxClassMachine"
+          Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PPTXPREVIOUS AND NOT ALLUSERS = 1" />
+    </InstallExecuteSequence>
+
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="Local Slides" />
     </StandardDirectory>
@@ -102,7 +138,15 @@
           </Extension>
         </ProgId>
         <RegistryValue Root="HKMU" Key="Software\Classes\LocalSlides.Presentation\shell\open\command" Value="&quot;[#LocalSlidesExe]&quot; &quot;%1&quot;" Type="string" />
-        <!-- PowerPoint formats: offered under "Open with", never forced as the default. -->
+        <!-- Explorer's New menu (right-click › New › Local Slides Presentation): a copy of the empty
+             presentation installed below. Explorer reads ShellNew only under the ProgId that is the
+             extension's class (the default value of HKCR\.pptx, set right after), the way PowerPoint
+             does it under PowerPoint.Show.12, and names the entry after that ProgId's description. -->
+        <RegistryValue Root="HKMU" Key="Software\Classes\.pptx\LocalSlides.Presentation\ShellNew" Name="FileName" Value="[#LocalSlidesNewPresentation]" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.pptx" Value="LocalSlides.Presentation" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Anon5T4R\LocalSlides" Name="PptxPreviousClass" Value="[PPTXPREVIOUS]" Type="string" />
+        <!-- PowerPoint formats: offered under "Open with"; the one default set here is .pptx's class,
+             for the New menu (see PPTXPREVIOUS above). .potx and .ppsx keep the user's default. -->
         <RegistryValue Root="HKMU" Key="Software\Classes\.pptx\OpenWithProgids" Name="LocalSlides.Presentation" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.potx\OpenWithProgids" Name="LocalSlides.Presentation" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.ppsx\OpenWithProgids" Name="LocalSlides.Presentation" Value="" Type="string" />
@@ -116,7 +160,7 @@
         <RegistryValue Root="HKMU" Key="Software\Classes\Applications\localslides.exe\SupportedTypes" Name=".ppsx" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\localslides.exe" Value="[#LocalSlidesExe]" Type="string" />
         <!-- Default Programs registration (Settings > Default apps): Capabilities + RegisteredApplications,
-             the same extensions as OpenWithProgids above. Only lists the app; never sets a default. -->
+             the same extensions as OpenWithProgids above. Only lists the app. -->
         <RegistryValue Root="HKMU" Key="Software\LocalSlides\Capabilities" Name="ApplicationName" Value="Local Slides" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\LocalSlides\Capabilities" Name="ApplicationDescription" Value="Open-source presentation editor" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\LocalSlides\Capabilities" Name="ApplicationIcon" Value="[#LocalSlidesExe],0" Type="string" />
@@ -155,6 +199,12 @@
         <Shortcut Id="DesktopShortcut" Name="Local Slides" Description="Local Slides presentations and slide shows"
             Target="[#LocalSlidesExe]" WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKMU" Key="Software\Anon5T4R\LocalSlides\Shortcuts" Name="Desktop" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <!-- The empty presentation Explorer copies for New › Local Slides Presentation (see ShellNew
+           above): made by Local Slides itself, so it opens in PowerPoint as well. -->
+      <Component Id="LocalSlidesNewPresentationTemplate" Guid="04DE7462-87FC-4632-BA1F-9E974EF875BF">
+        <File Id="LocalSlidesNewPresentation" Source="$(sys.SOURCEFILEDIR)new-presentation.pptx" Name="new-presentation.pptx" KeyPath="yes" />
       </Component>
 
       <Component Id="LocalSlidesCli">

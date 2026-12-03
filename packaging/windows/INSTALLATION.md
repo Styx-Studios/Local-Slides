@@ -22,7 +22,13 @@ The package registers, in the context it installs into (`HKMU` follows the packa
   (it updates with the next MSI) from a portable copy (it updates with the portable zip);
 - App Paths for `localslides.exe`, so Win+R `localslides` works;
 - Local Slides as the default app for `.deckcraft` (its own format), and as an "Open with" choice
-  for `.pptx`, `.potx` and `.ppsx`; the installer never takes these extensions over from PowerPoint;
+  for `.pptx`, `.potx` and `.ppsx`; `.potx` and `.ppsx` keep their current default app;
+- `.pptx` itself: the installer makes `LocalSlides.Presentation` its class, even over PowerPoint,
+  because Explorer's **New > Local Slides Presentation** (right-click on the desktop or in a folder)
+  only shows the `ShellNew` entry of the extension's own class. The entry copies
+  `new-presentation.pptx`, an empty one-slide presentation installed next to the app. The class
+  `.pptx` had before is saved as `Software\Anon5T4R\LocalSlides\PptxPreviousClass` and given back on
+  uninstall (not on an upgrade); with none saved, `.pptx` is left without a class, as it was;
 - a Start Menu shortcut, a `Slides` alias for Start Menu search, and a desktop shortcut. All three
   are plain links to `localslides.exe` (not advertised MSI shortcuts), each in its own component
   with a registry key path so Windows Installer removes it on uninstall.

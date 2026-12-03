@@ -26,6 +26,9 @@ the path to "ready for real work".
 - **Deck video.** It exports animated GIF, not MP4/MOV.
 - **Presenting.** The presenter view does not position itself on the second screen.
 - **Performance.** The slides rasterize on the CPU, with no performance baseline.
+- **New presentation from the file manager on Linux.** The packages install the `.desktop` file and
+  the MIME types, but a "New document" template lives in each user's `~/Templates` (XDG), which a
+  system package does not write; not done.
 - **Localization.** English, Portuguese (Brazil) and Spanish; the catalogs still have untranslated
   strings (`cargo xtask i18n-report`).
 
@@ -43,6 +46,14 @@ the path to "ready for real work".
 | PNG/JPEG per slide | — | yes (with optional transparent background) |
 | Animated GIF of the deck | — | yes (transitions and animations do not enter) |
 | TIFF/BMP/GIF per slide, MP4/MOV | — | no |
+
+## Desktop integration
+
+- Windows: Explorer's **New › Local Slides Presentation** (desktop and any folder) creates an empty
+  one-slide `.pptx` from `packaging/windows/new-presentation.pptx`. Explorer only offers the New
+  entry of an extension's own class, so **installing Local Slides makes it the owner of `.pptx`**
+  (also over PowerPoint); uninstalling gives `.pptx` back to the class it had before. The entry's
+  name is English only (the MSI is English). Details: `packaging/windows/INSTALLATION.md`.
 
 ## References
 
