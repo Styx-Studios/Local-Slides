@@ -95,3 +95,19 @@ fn the_help_tab_fits_the_narrow_window() {
         assert!(r.min.x >= 0.0 && r.max.x <= MIN_WIDTH, "{label} runs past the {MIN_WIDTH} pt window: {r:?}");
     }
 }
+
+/// Visual QA (ignored in CI): the Help tab in both themes, to PNGs for review. Run with
+/// `cargo test -p localslides-ui-egui --lib ribbon::help_tests::renders_the_help_tab_for_visual_qa -- --ignored --nocapture`.
+#[test]
+#[ignore = "visual QA: renders the Help tab to PNGs for review"]
+fn renders_the_help_tab_for_visual_qa() {
+    for (name, brightness) in [("light", crate::theme::Brightness::Light), ("dark", crate::theme::Brightness::Dark)] {
+        let mut h = harness("Help");
+        h.state_mut().ui.brightness = brightness;
+        h.run_steps(3);
+        let image = h.render().expect("render");
+        let path = std::env::temp_dir().join(format!("localslides-help-tab-{name}.png"));
+        image.save(&path).expect("save");
+        println!("{}", path.display());
+    }
+}
