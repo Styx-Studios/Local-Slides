@@ -273,6 +273,8 @@ fn main() -> eframe::Result {
             // Linux: the desktop's light/dark choice, which winit does not report.
             craft_desktop_theme::follow(&cc.egui_ctx);
             let mut app = SlideApp::new(Session::new(), services());
+            // The user's AI connection: read here, at the app's start, so an app built in a test never does.
+            app.ai.load();
             app.set_window_builder(window_builder);
             load_prefs(&mut app);
             app.enable_update_checks();

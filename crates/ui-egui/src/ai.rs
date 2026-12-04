@@ -123,23 +123,13 @@ pub struct Ai {
 
 impl Default for Ai {
     fn default() -> Self {
-        let app = local_ai::App { id: AI_APP_ID, url: AI_APP_URL };
-        let mut error = None;
-        // One connection per app, the suite's standard: the first of the store is the one in use.
-        let connection = match Connection::load_all(&app) {
-            Ok(connections) => connections.into_iter().next(),
-            Err(e) => {
-                error = Some(format!("the AI connections could not be read: {e}"));
-                None
-            }
-        };
         let mut chat = ai_ui::ChatPanel::default();
         // The last 8 turns and one budget for everything that leaves: the outline plus the
         // conversation.
         chat.set_policy(ai_ui::WindowPolicy { turns: ai_ui::Turns::LastN(8), total_budget_chars: BUDGET_CHARS });
         Self {
             backend: Arc::new(LiveBackend::new(AI_APP_ID, AI_APP_URL)),
-            connection,
+            connection: None,
             settings_open: false,
             connections: ai_ui::ConnectionsPanel::default(),
             chat,
@@ -150,7 +140,7 @@ impl Default for Ai {
             dialog: None,
             fetching: None,
             running: None,
-            error,
+            error: None,
             last: None,
             themes: Vec::new(),
         }
@@ -158,6 +148,18 @@ impl Default for Ai {
 }
 
 impl Ai {
+    /// Reads the user's saved connection. Only the app's start calls it: an app built in a test
+    /// never touches the user's store, and a test that needs a connection sets a stub.
+    pub fn load(&mut self) {
+        #[cfg(test)]
+        tests::STORE_READS.with(|reads| reads.set(reads.get() + 1));
+        // One connection per app, the suite's standard: the first of the store is the one in use.
+        match Connection::load_all(&Self::app()) {
+            Ok(connections) => self.connection = connections.into_iter().next(),
+            Err(e) => self.error = Some(format!("the AI connections could not be read: {e}")),
+        }
+    }
+
     fn app() -> local_ai::App {
         local_ai::App { id: AI_APP_ID, url: AI_APP_URL }
     }
@@ -1297,6 +1299,58 @@ mod tests {
             .filter_map(|shape| shape.text.as_ref())
             .flat_map(|text| text.paragraphs.iter().map(|para| para.runs.clone()))
             .collect()
+    }
+
+    thread_local! {
+        /// How many times this thread read the user's connections store.
+        pub(super) static STORE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `cargo test` never reads the user's AI connections: an app built for a test, with the chat
+    /// open and drawn, leaves the store alone (a screenshot can't show the user's model).
+    #[test]
+    fn the_tests_never_read_the_users_connections() {
+        STORE_READS.with(|reads| reads.set(0));
+        let mut app = crate::SlideApp::new(deck(), crate::Services::default());
+        assert!(app.ai.connection.is_none(), "no connection until the app's start reads the store");
+        app.ai.chat_open = true;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut crate::SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        assert_eq!(STORE_READS.with(std::cell::Cell::get), 0, "a test read the user's AI connections");
+    }
+
+    /// The user's store is read in one place only (`Ai::load`, which the test above counts): a second
+    /// direct read outside the tests would slip past the counter.
+    #[test]
+    fn the_store_is_read_in_one_place() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        assert_eq!(production_count(&src, "Connection::load_all("), 1, "the store is read only by `Ai::load`");
+    }
+
+    /// How many times `needle` appears in the crate's sources outside the tests: test files
+    /// (`tests.rs`, `*_tests.rs`, `tests/`) are skipped and each file is cut at its `mod tests`.
+    fn production_count(dir: &std::path::Path, needle: &str) -> usize {
+        let mut count = 0;
+        for entry in std::fs::read_dir(dir).expect("the source folder").flatten() {
+            let path = entry.path();
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+            if path.is_dir() {
+                if name != "tests" {
+                    count += production_count(&path, needle);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+                let text = std::fs::read_to_string(&path).expect("a source file").replace("\r\n", "\n");
+                let production = text.find("#[cfg(test)]\nmod tests").map_or(text.as_str(), |at| &text[..at]);
+                count += production.matches(needle).count();
+            }
+        }
+        count
     }
 
     /// The chat's insert button turns a Markdown outline into real slides after the current one:
