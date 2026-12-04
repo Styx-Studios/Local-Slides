@@ -46,7 +46,7 @@ fn main() -> ExitCode {
         Some("fmt") => cmd_fmt(),
         Some("pdf-deps") => pdf_deps::run(&root()),
         Some("test") => cmd_test().and_then(|()| cmd_doctest()),
-        Some("ci") => wix_check::run().and_then(|()| cmd_ci()),
+        Some("ci") => wix_check::around(cmd_ci),
         Some("wix") => wix_check::run(),
         Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
         Some("bench") => bench::run(&root(), &rest),
