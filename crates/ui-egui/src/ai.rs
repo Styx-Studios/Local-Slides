@@ -1325,6 +1325,34 @@ mod tests {
         assert_eq!(STORE_READS.with(std::cell::Cell::get), 0, "a test read the user's AI connections");
     }
 
+    /// The user's store is read in one place only (`Ai::load`, which the test above counts): a second
+    /// direct read outside the tests would slip past the counter.
+    #[test]
+    fn the_store_is_read_in_one_place() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        assert_eq!(production_count(&src, "Connection::load_all("), 1, "the store is read only by `Ai::load`");
+    }
+
+    /// How many times `needle` appears in the crate's sources outside the tests: test files
+    /// (`tests.rs`, `*_tests.rs`, `tests/`) are skipped and each file is cut at its `mod tests`.
+    fn production_count(dir: &std::path::Path, needle: &str) -> usize {
+        let mut count = 0;
+        for entry in std::fs::read_dir(dir).expect("the source folder").flatten() {
+            let path = entry.path();
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+            if path.is_dir() {
+                if name != "tests" {
+                    count += production_count(&path, needle);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+                let text = std::fs::read_to_string(&path).expect("a source file").replace("\r\n", "\n");
+                let production = text.find("#[cfg(test)]\nmod tests").map_or(text.as_str(), |at| &text[..at]);
+                count += production.matches(needle).count();
+            }
+        }
+        count
+    }
+
     /// The chat's insert button turns a Markdown outline into real slides after the current one:
     /// one per heading, the bullets in the body, `**bold**` as a bold run (no asterisks left), and
     /// Ctrl+Z takes the whole insert back in one step.
