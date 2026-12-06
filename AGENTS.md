@@ -52,8 +52,8 @@ changing anything:** the rules below are the summary, not the whole.
 ## Structure
 - `crates/` — engine and modules (`localslides-*`), in layers L0–L7 (`cargo xtask layers`)
 - `apps/localslides` — desktop app + control channel; `apps/localslides-cli` — CLI/MCP
-- `libs/` — vendored forks: `craft-libs` (c5a1cbf, with `vendor/krilla`), `egui` (6d518fc),
-  `winit` (a517b38)
+- `libs/` — vendored forks: `craft-libs` (c5a1cbf, with `vendor/krilla`), `egui` (079906a),
+  `winit` (3fd7ae6)
 - `packaging/` — Windows (WiX/MSI per-machine and per-user), Linux (AppImage/deb/rpm/FHS tar with `install.sh`), Arch (PKGBUILD),
   macOS, FreeBSD
 - `scripts/check-mirror.sh` — checks the crates and assets (`craft-fonts`) mirrored from `local-libs` against the source (CI and `xtask ci`)

@@ -23,8 +23,8 @@ nothing enters without review. The map of paths the script can apply lives in
 | `libs/craft-libs/crates/update` | **`Styx-Studios/local-libs`** (the suite's single source) | mirror of `sync.ps1` |
 | `libs/craft-libs/crates/platform`, `libs/craft-libs/crates/i18n`, `libs/craft-libs/crates/window` | **`Styx-Studios/local-libs`** (ours since 2026-12-04) | `HASHES.platform`, `HASHES.i18n`, `HASHES.window` of the source | **out of `sync-upstream`**, like `update`: change them in the source and replicate with `scripts/sync.ps1 -Crate <crate> -Mode push`; `scripts/check-mirror.sh` fails on an edited copy |
 | `libs/local-ai` | `Styx-Studios-Crates/local-ai` (the suite's BYOK) | single source |
-| `libs/egui` | `storytold/egui` | `6d518fc` |
-| `libs/winit` | `storytold/winit` | `a517b38` |
+| `libs/egui` | `storytold/egui` | `079906a` |
+| `libs/winit` | `storytold/winit` | `3fd7ae6` |
 | `libs/rustls-rustcrypto` | suite fork (100% Rust TLS provider) | `0.0.2-alpha` |
 | `assets/craft-fonts` | `storytold/craft-fonts` (build input `CRAFT_FONTS_DIR`) | vendored (no rev pinned in the app) |
 
