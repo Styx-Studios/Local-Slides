@@ -148,6 +148,13 @@ impl Default for Ai {
 }
 
 impl Ai {
+    /// Test hook: a connection that sends nothing, so the panel draws as with a model set.
+    #[cfg(test)]
+    pub(crate) fn use_stub_connection(&mut self) {
+        self.connection =
+            Some(Connection { id: "qa".into(), provider: "custom".into(), label: "QA".into(), base_url: String::new(), model: "qa-model".into() });
+    }
+
     /// Reads the user's saved connection. Only the app's start calls it: an app built in a test
     /// never touches the user's store, and a test that needs a connection sets a stub.
     pub fn load(&mut self) {
