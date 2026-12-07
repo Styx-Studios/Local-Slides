@@ -132,7 +132,11 @@ pub fn palette(app: &mut SlideApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             let r = ui
                 .add(egui::TextEdit::singleline(&mut query).hint_text(tl!("Search commands…")).desired_width(f32::INFINITY).font(theme::font(15.0)));
-            r.request_focus();
+            // The query box has the keyboard when the palette opens, and again when a click leaves nothing focused;
+            // asking on every frame would take it back from the next control each time Tab leaves it.
+            if opening || ctx.memory(|m| m.focused().is_none()) {
+                r.request_focus();
+            }
             let q = query.to_lowercase();
             let items = palette_items(&app.session, &q);
             let (down, up, enter, esc) = ui.input(|i| {

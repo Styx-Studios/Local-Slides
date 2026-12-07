@@ -6,8 +6,8 @@ pub(super) fn find_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bo
     // "Find what:" has the keyboard when the dialog opens, so Ctrl+F and typing finds (#951).
     let mut what = d.get("text", "");
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(120.0, 20.0), egui::Label::new(tl!("Find what:")));
-        let r = ui.add(egui::TextEdit::singleline(&mut what).desired_width(180.0));
+        let label = ui.add_sized(vec2(120.0, 20.0), egui::Label::new(tl!("Find what:")));
+        let r = ui.add(egui::TextEdit::singleline(&mut what).desired_width(180.0)).labelled_by(label.id);
         // Enter finds the next match and leaves the keyboard here, so the search can be changed.
         if !d.fields.contains_key("focused") || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
             r.request_focus();

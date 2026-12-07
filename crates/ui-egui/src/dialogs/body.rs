@@ -148,14 +148,15 @@ fn dlg_header_footer(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     let label = rows.iter().find(|(k, _)| *k == fmt).map(|(_, s)| s.clone()).unwrap_or_else(|| fmt.clone());
     ui.add_enabled_ui(date && automatic, |ui| {
         ui.horizontal(|ui| {
-            ui.label(tl!("  Format:"));
-            craft_ui::ComboBox::from_id_salt("hf-date-format").selected_text(tl!(&label)).width(200.0).show_ui(ui, |ui| {
+            let format_label = ui.label(tl!("  Format:"));
+            let combo = craft_ui::ComboBox::from_id_salt("hf-date-format").selected_text(tl!(&label)).width(200.0).show_ui(ui, |ui| {
                 for (kind, sample) in &rows {
                     if ui.selectable_label(fmt == *kind, sample).clicked() {
                         d.fields.insert("dateFormat".into(), (*kind).to_string());
                     }
                 }
             });
+            let _ = combo.response.labelled_by(format_label.id);
         });
     });
     let num_on = check(ui, d, "Slide number", "num", hf.slide_number);
