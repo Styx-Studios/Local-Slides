@@ -43,6 +43,21 @@
 
 What works well, what is weak and what is planned is in the [roadmap](ROADMAP.md).
 
+### Keyboard only and screen readers
+
+`Tab` and `Shift+Tab` walk every control of each screen and dialog, and `Space` or `Enter` activates the focused
+one; a test walks them on every change, so a control that Tab cannot reach fails the build. Controls announce a
+name and a role to screen readers through AccessKit (UI Automation on Windows, AT-SPI on Linux). We have not yet
+run the app end to end with NVDA, Narrator or Orca: if something reads wrong or cannot be reached, please open an
+issue.
+
+Two places differ, on purpose. While nothing has the keyboard, the slide owns `Tab` (it indents, types a tab
+character or moves to the next shape), so from the slide the ribbon is reached with the command shortcuts and
+the command palette; the test takes `Tab` away from the slide to walk the ribbon, the panes and the status bar.
+In the outline box of Slides from Outline, `Tab` types the tab that indents a bullet and `Esc` leaves the field;
+the test does not walk the two buttons after it. The shapes and text on the slide are painted on the canvas and
+are not exposed to screen readers as text yet.
+
 ## Formats
 
 | Format | Read | Write |
