@@ -16,7 +16,7 @@ fn main() {
     res.set_icon("../../assets/app-icon/localslides.ico")
         .set("ProductName", "Local Slides")
         .set("FileDescription", "Local Slides presentations")
-        .set("CompanyName", "Local Slides contributors")
+        .set("CompanyName", "Styx Studios")
         .set("LegalCopyright", "Copyright (c) the Local Slides authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "localslides.exe")
         .set("InternalName", "localslides");
