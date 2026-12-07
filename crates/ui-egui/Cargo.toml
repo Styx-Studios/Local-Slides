@@ -42,6 +42,8 @@ skrifa = { workspace = true }
 # kittest's own dev-dependencies do not propagate; tests need both font features explicitly.
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+# Keyboard reach: Tab stops at every enabled input widget of each screen and dialog.
+craft-a11y = { path = "../../libs/craft-libs/crates/a11y" }
 
 [build-dependencies]
 serde_json = { workspace = true }
