@@ -25,7 +25,7 @@ nothing enters without review. The map of paths the script can apply lives in
 | `libs/local-ai` | `Styx-Studios-Crates/local-ai` (the suite's BYOK) | single source |
 | `libs/egui` | `storytold/egui` | `079906a` |
 | `libs/winit` | `storytold/winit` | `3fd7ae6` |
-| `libs/rustls-rustcrypto` | suite fork (100% Rust TLS provider) | `0.0.2-alpha` |
+| `libs/rustls-rustcrypto` | suite fork (100% Rust TLS provider) | `0.0.2-alpha` | the updater pins it; the code is a mirror of `vendor/rustls-rustcrypto` in `Styx-Studios/local-libs` (`scripts/vendor.ps1 -Lib rustls-rustcrypto`), patches in its `PATCHES.md` |
 | `assets/craft-fonts` | `storytold/craft-fonts` (build input `CRAFT_FONTS_DIR`) | vendored (no rev pinned in the app) |
 
 `craft-update` is a **conscious permanent fork** and stays outside the sync: bugfix goes straight
