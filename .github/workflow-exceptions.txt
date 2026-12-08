@@ -1,7 +1,8 @@
 # Differences from the local-app-template workflows (ci.yml, release.yml) that this app keeps on purpose.
 # Checked by check-workflows.py (dev-notes, Styx-Studios-Crates/scripts): any other difference is an error.
 # Change a workflow -> run `check-workflows.py --write <app>` and give every new block its reason.
-# "subst" lines rename the template's placeholders; each "@@ file | reason" block is one diff hunk
+# "subst" lines rename the template's placeholders; "extra path | reason" lists the workflows and composite
+# actions the template does not have; each "@@ file | reason" block is one diff hunk
 # ("-" template, "+" this app, " " context).
 
 subst com.localapp.app => ai.storyteller.localslides
@@ -27,7 +28,7 @@ subst Local App => Local Slides
 +          components: rustfmt
        # Only main saves the cache; branches and PRs read main's (they do not fill the 10 GB quota with
 
-@@ ci.yml | upstream-derived gates: nightly rustfmt over workspace members only (libs/ keeps upstream style), clippy over default members; tests run on Windows too, serially (kittest windows collide in parallel)
+@@ ci.yml | upstream-derived gates: nightly rustfmt over workspace members only (libs/ keeps upstream style), clippy over default members; tests on Windows run serially (kittest windows collide in parallel)
            save-if: ${{ github.ref == 'refs/heads/main' }}
 -      - name: Formatting (workspace members only - libs/ and assets/craft-fonts keep their upstream style)
 +      - name: Formatação (nightly; só os membros do workspace - libs/ é vendorizado)
@@ -63,9 +64,9 @@ subst Local App => Local Slides
 -      - name: Tests (Linux)
 -        if: runner.os == 'Linux'
 -        run: cargo test --locked
--      # The window does not open on the runner (no GPU); the target builds, and the icon/VERSIONINFO is required
--      # in the release, so it is required here too.
--      - name: Tests build (Windows)
+-      # The UI tests drive egui through kittest, with no window and no GPU, so they run on the Windows
+-      # runner too: that is where the Windows paths, the save code and the accessibility walk are exercised.
+-      - name: Tests (Windows)
 -        if: runner.os == 'Windows'
 +      - name: Testes
 +        # Os testes de UI (kittest) abrem um driver de janela; no runner Windows eles
@@ -73,7 +74,7 @@ subst Local App => Local Slides
 +        run: cargo test --locked --no-fail-fast ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
          env:
 -          LOCALSLIDES_REQUIRE_WINRES: 1
--        run: cargo test --locked --no-run
+-        run: cargo test --locked
 +          LOCALSLIDES_REQUIRE_WINRES: ${{ runner.os == 'Windows' && '1' || '' }}
  
 
