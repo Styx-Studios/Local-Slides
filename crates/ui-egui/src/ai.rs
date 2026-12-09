@@ -428,9 +428,7 @@ impl Ai {
     fn save(&mut self, draft: ai_ui::ConnectionDraft, key: String) {
         let app = Self::app();
         let connection = connection_of(&draft);
-        if !key.is_empty()
-            && let Err(error) = connection.set_key(&app, &key)
-        {
+        if let Err(error) = connection.set_key(&app, &key) {
             self.connections.failed(format!("the key could not be saved: {error}"));
             return;
         }
@@ -452,7 +450,19 @@ impl Ai {
         }
         let app = Self::app();
         let connection = connection_of(&draft);
-        let key = if key.is_empty() { connection.key(&app).unwrap_or_default() } else { key };
+        // An empty field keeps the saved key for the same destination and clears it for a new one;
+        // either way the key the request carries is the one now in the keychain.
+        if let Err(error) = connection.set_key(&app, &key) {
+            self.connections.failed(format!("the key could not be saved: {error}"));
+            return;
+        }
+        let key = match connection.key(&app) {
+            Ok(key) => key,
+            Err(error) => {
+                self.connections.failed(format!("the key could not be read: {error}"));
+                return;
+            }
+        };
         let (tx, rx) = mpsc::channel();
         let worker = ctx.clone();
         std::thread::spawn(move || {
