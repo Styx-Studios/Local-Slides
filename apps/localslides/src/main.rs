@@ -440,6 +440,17 @@ mod tests {
         assert_eq!(mac, linux, "macOS and Linux offer different file types");
     }
 
+    /// Ctrl+V into a text field reads the OS clipboard only when eframe's `clipboard` feature is
+    /// on. Without it egui-winit keeps a clipboard of its own inside the app, so text copied in
+    /// another program never pastes into any field (the AI connection's API key, Find, a slide
+    /// name). The egui 0.37 migration dropped the feature from this list.
+    #[test]
+    fn eframe_reads_the_os_clipboard() {
+        let manifest = include_str!("../Cargo.toml");
+        let eframe = manifest.lines().find(|l| l.trim_start().starts_with("eframe")).expect("eframe dependency");
+        assert!(eframe.contains("\"clipboard\""), "eframe without the clipboard feature: {eframe}");
+    }
+
     /// #1114: a shortcut that names an MSI `<Icon>` shows a blank icon once an update deletes the
     /// cached copy of it, and a taskbar pin (a copy of the shortcut) is never repaired. Shortcuts
     /// take the icon embedded in `localslides.exe`; only `ARPPRODUCTICON` uses the MSI `<Icon>`.

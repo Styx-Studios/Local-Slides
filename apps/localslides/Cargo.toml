@@ -14,7 +14,9 @@ workspace = true
 localslides-engine = { workspace = true }
 localslides-ui-egui = { workspace = true }
 localslides-media = { workspace = true }
-eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "links", "wayland", "x11"] }
+# `clipboard` is the OS clipboard (Ctrl+C/X/V with other programs). Without it egui keeps a
+# clipboard of its own inside the app; the egui 0.37 migration dropped it from this list.
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "links", "wayland", "x11"] }
 egui = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
