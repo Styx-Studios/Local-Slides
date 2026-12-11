@@ -2114,3 +2114,12 @@ app	Exit	Sair
 	{count} slides inserted from the answer.	{count} slides inseridos a partir da resposta.
 	There is no answer to insert.	Não há resposta para inserir.
 	The answer has no slide text.	A resposta não tem texto de slide.
+	The provider refused the API key.	O provedor recusou a chave de API.
+	The provider did not find the model or the address.	O provedor não encontrou o modelo ou o endereço.
+	The provider's limit was reached. Wait a moment and retry.	O limite do provedor foi atingido. Espere um pouco e tente de novo.
+	The provider is unavailable right now. Retry in a moment.	O provedor está indisponível agora. Tente de novo daqui a pouco.
+	The provider took too long to answer.	O provedor demorou demais para responder.
+	Could not reach the provider. Check the address and the network.	Não foi possível falar com o provedor. Confira o endereço e a rede.
+	The provider answered with an error.	O provedor respondeu com um erro.
+	Details	Detalhes
+	No AI connection yet. Open AI > Connections and add one.	Ainda não há conexão de IA. Abra IA > Conexões e adicione uma.

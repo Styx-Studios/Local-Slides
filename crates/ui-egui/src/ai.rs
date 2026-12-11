@@ -192,7 +192,7 @@ impl Ai {
             return Err("Another AI request is still running. Stop it or wait for it.".into());
         }
         let Some(connection) = self.connection.clone() else {
-            return Err("No AI connection yet. Open AI > Connections and add one.".into());
+            return Err(tl!("No AI connection yet. Open AI > Connections and add one.").to_string());
         };
         let messages = localslides_ai::actions::messages(&request, &self.language)?;
         // Remember the request so the dialog can come back pre-filled (repeat).
@@ -220,7 +220,8 @@ impl Ai {
         }
         let Some(lines) = self.chat.take_request() else { return };
         let Some(connection) = self.connection.clone() else {
-            self.chat.finish(Err("No AI connection yet. Open AI > Connections and add one.".into()));
+            // The failure offers the way to the connections form beside Retry.
+            self.chat.finish_unconfigured(tl!("No AI connection yet. Open AI > Connections and add one."));
             return;
         };
         let messages: Vec<Msg> = lines
@@ -724,7 +725,7 @@ pub(crate) fn chat_panel(app: &mut SlideApp, ui: &mut Ui) {
             notice = Some(inserted(app.ai.insert_answer(&mut app.session, Insert::ReplaceDeck)));
         }
         ui.separator();
-        match app.ai.chat.show(ui, &labels) {
+        match app.ai.chat.show_with(ui, &labels, &chat_texts()) {
             ai_ui::ChatAction::None => {}
             ai_ui::ChatAction::Send => app.ai.chat_send(&ctx),
             ai_ui::ChatAction::Retry => {
@@ -816,6 +817,20 @@ fn chip(info: &ai_ui::ContextInfo) -> String {
         text.push_str(&crate::i18n::tr_fmt(" · {turns}/{kept} turns", &[("turns", &info.turns.to_string()), ("kept", &info.kept.to_string())]));
     }
     text
+}
+
+/// The panel's sentences for a failed request, in the app's language.
+fn chat_texts() -> ai_ui::ChatTexts<'static> {
+    ai_ui::ChatTexts {
+        key_refused: tl!("The provider refused the API key."),
+        not_found: tl!("The provider did not find the model or the address."),
+        rate_limited: tl!("The provider's limit was reached. Wait a moment and retry."),
+        unavailable: tl!("The provider is unavailable right now. Retry in a moment."),
+        timeout: tl!("The provider took too long to answer."),
+        network: tl!("Could not reach the provider. Check the address and the network."),
+        provider_failed: tl!("The provider answered with an error."),
+        details: tl!("Details"),
+    }
 }
 
 /// The chat labels, in the app's language (the app's interface is English).
@@ -1368,6 +1383,36 @@ mod tests {
             }
         }
         count
+    }
+
+    /// With no connection, the chat's failure offers the way to the connections form beside Retry,
+    /// and its button (under the reason; the header has a Settings of its own) opens the form.
+    #[test]
+    fn the_chat_without_a_connection_opens_the_connections_form() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::SlideApp::new(deck(), crate::Services::default());
+        assert!(app.ai.connection.is_none(), "no connection: the store is never read in a test");
+        app.ai.chat_open = true;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut crate::SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().ai.chat.ask("Resuma a apresentação"));
+        h.state_mut().ai.chat_send(&ctx);
+        h.run_steps(3);
+        assert!(!h.state().ai.settings_open);
+
+        let reason = h.get_by_label("No AI connection yet. Open AI > Connections and add one.").rect();
+        let below: Vec<_> = h.get_all_by_label("Settings").filter(|button| button.rect().min.y >= reason.max.y).collect();
+        assert_eq!(below.len(), 1, "one Settings button in the failure, under its reason");
+        below[0].click();
+        h.run_steps(3);
+        assert!(h.state().ai.settings_open, "the failure's button opens the connections form");
     }
 
     /// The chat's insert button turns a Markdown outline into real slides after the current one:
