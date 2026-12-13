@@ -838,7 +838,7 @@ fn chat_labels<'a>(model: &'a str, ready: bool, insert: &'a str) -> ai_ui::ChatL
     ai_ui::ChatLabels {
         title: tl!("AI assistant"),
         not_configured: if ready { "" } else { tl!("Configure a connection first.") },
-        configure: tl!("Settings"),
+        configure: tl!("Connections"),
         settings: tl!("Settings"),
         clear: tl!("Clear"),
         close: tl!("Close"),
@@ -1408,8 +1408,8 @@ mod tests {
         assert!(!h.state().ai.settings_open);
 
         let reason = h.get_by_label("No AI connection yet. Open AI > Connections and add one.").rect();
-        let below: Vec<_> = h.get_all_by_label("Settings").filter(|button| button.rect().min.y >= reason.max.y).collect();
-        assert_eq!(below.len(), 1, "one Settings button in the failure, under its reason");
+        let below: Vec<_> = h.get_all_by_label("Connections").filter(|button| button.rect().min.y >= reason.max.y).collect();
+        assert_eq!(below.len(), 1, "one Connections button in the failure, under its reason");
         below[0].click();
         h.run_steps(3);
         assert!(h.state().ai.settings_open, "the failure's button opens the connections form");
