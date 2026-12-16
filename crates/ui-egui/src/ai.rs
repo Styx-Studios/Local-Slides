@@ -451,13 +451,10 @@ impl Ai {
         }
         let app = Self::app();
         let connection = connection_of(&draft);
-        // An empty field keeps the saved key for the same destination and clears it for a new one;
-        // either way the key the request carries is the one now in the keychain.
-        if let Err(error) = connection.set_key(&app, &key) {
-            self.connections.failed(format!("the key could not be saved: {error}"));
-            return;
-        }
-        let key = match connection.key(&app) {
+        // The key in the field is used for this request only: nothing is saved before Save, so
+        // Cancel leaves the saved key as it was. A blank field uses the saved key when it may go to
+        // this address, and no key otherwise.
+        let key = match connection.key_for_models(&app, &key) {
             Ok(key) => key,
             Err(error) => {
                 self.connections.failed(format!("the key could not be read: {error}"));
