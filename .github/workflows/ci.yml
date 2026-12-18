@@ -60,33 +60,16 @@ jobs:
           [ "$ok" = 1 ]
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
         with:
-          toolchain: nightly
-          components: rustfmt
+          toolchain: stable
+          components: rustfmt, clippy
       # Only main saves the cache; branches and PRs read main's (they do not fill the 10 GB quota with
       # short-lived caches that would evict the good one).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Formatação (nightly; só os membros do workspace - libs/ é vendorizado)
-        # `cargo fmt --all` também alcança as dependências de path (libs/local-ai, libs/egui,
-        # libs/craft-libs), que são espelhos com o estilo de origem: o gate lista os membros via
-        # `cargo metadata`. `-p` múltiplo num único `cargo fmt` (lição #46).
+      - name: Formatting (workspace members only - libs/ and assets/craft-fonts keep their upstream style)
         shell: bash
-        run: |
-          set -euo pipefail
-          py=python3
-          "$py" -c 'import sys' > /dev/null 2>&1 || py=python
-          meta="$(cargo metadata --no-deps --format-version 1)"
-          # Windows: o python do runner imprime com \r\n e o mapfile só tira o \n - sem o tr,
-          # os -p chegam com \r grudado ("package `localslides\r` is not a member").
-          mapfile -t members < <("$py" -c 'import json,sys; print("\n".join(p["name"] for p in json.load(sys.stdin)["packages"]))' <<< "$meta" | tr -d '\r')
-          args=()
-          for member in "${members[@]}"; do args+=(-p "$member"); done
-          cargo +nightly fmt "${args[@]}" -- --check
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (2026-11-15)
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+        run: cargo xtask fmt
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build --locked
