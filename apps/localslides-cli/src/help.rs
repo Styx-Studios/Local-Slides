@@ -132,7 +132,8 @@ calls it.
         usage: "app [--port PORT] COMMAND [PARAMS] | --method METHOD [PARAMS]",
         summary: "run a command in the Local Slides app started with --control",
         details: "Sends one request to the Local Slides app started with `localslides --control PORT` (port 7979 by default)
-and prints its answer as JSON. COMMAND [PARAMS] runs a command, as run --cmd does; --method METHOD
+and prints its answer as JSON. --port takes a port or HOST:PORT on this machine only (127.0.0.1,
+localhost, ::1); any other host is refused before anything connects. COMMAND [PARAMS] runs a command, as run --cmd does; --method METHOD
 [PARAMS] calls a control-channel method such as ui.screenshot. PARAMS is a JSON object. The app's
 control token is read from LOCALSLIDES_CONTROL_TOKEN, else from the file the app wrote for that port.
 

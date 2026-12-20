@@ -53,6 +53,15 @@ impl Remote {
         self.conn = None;
         let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("cannot resolve {}", self.addr));
         for sa in self.addr.to_socket_addrs()? {
+            // The token is written to every connection, so it only goes to this machine: checked
+            // on the resolved address, which also catches a `localhost` that resolves elsewhere.
+            if !sa.ip().is_loopback() {
+                last = std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("{}: the control channel is loopback only, not {}", self.addr, sa.ip()),
+                );
+                continue;
+            }
             match TcpStream::connect_timeout(&sa, Duration::from_millis(800)) {
                 Ok(s) => {
                     s.set_nodelay(true).ok();
@@ -123,14 +132,22 @@ fn authenticate(conn: &mut (BufReader<TcpStream>, TcpStream), token: &str) -> st
     let mut reply = Vec::new();
     // The reply to the handshake is short; a peer that isn't the app can't make it long.
     let n = reader.take(64 * 1024).read_until(b'\n', &mut reply)?;
-    let ok = n > 0 && serde_json::from_slice::<Value>(&reply).ok().and_then(|v| v.get("ok").and_then(Value::as_bool)) == Some(true);
-    if ok {
-        Ok(())
-    } else {
-        Err(std::io::Error::new(
+    if n == 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the app closed the connection before answering the token"));
+    }
+    let answer = serde_json::from_slice::<Value>(&reply).ok();
+    if answer.as_ref().and_then(|v| v.get("ok")).and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    match answer.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str) {
+        Some("authentication required") => Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             "the app refused the control token (is LOCALSLIDES_CONTROL_TOKEN or the app's token file for this port out of date?)",
-        ))
+        )),
+        // Every connection is taken: try again later.
+        Some(e) if e.starts_with("busy") => Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, format!("the app is busy: {e}"))),
+        Some(e) => Err(std::io::Error::other(format!("the app did not accept the connection: {e}"))),
+        None => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the app's answer to the token is not a control reply")),
     }
 }
 
@@ -429,5 +446,45 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
         assert!(err.to_string().contains("LOCALSLIDES_CONTROL_TOKEN"), "{err}");
         assert_eq!(peer.join().expect("peer"), 0, "a request was sent after the refusal");
+    }
+
+    /// The token only ever goes to this machine: an address that isn't loopback is refused
+    /// before anything connects, whoever the caller is (192.0.2.0/24 is for documentation).
+    #[test]
+    fn an_address_off_this_machine_gets_no_connection() {
+        for addr in ["192.0.2.5:7990", "[2001:db8::1]:7990"] {
+            let err = Remote::connect_with_token(addr, TOKEN.into()).err().expect("refused");
+            let text = err.to_string();
+            assert!(text.contains("loopback only") && !text.contains(TOKEN), "{addr}: {text}");
+        }
+    }
+
+    /// The handshake's answer, as a stand-in app sends it, turned into the client's error.
+    fn handshake_error(answer: &'static str) -> std::io::Error {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).expect("first line");
+            stream.write_all(answer.as_bytes()).expect("answer");
+        });
+        let err = Remote::connect_with_token(&addr, TOKEN.into()).err().expect("not accepted");
+        peer.join().expect("peer");
+        err
+    }
+
+    /// Only a refusal of the token reads as one: an app with every connection taken says so,
+    /// and any other answer is reported as it came.
+    #[test]
+    fn a_busy_or_other_answer_is_not_a_refused_token() {
+        let busy = handshake_error("{\"ok\":false,\"error\":\"busy: too many control connections\"}\n");
+        assert_ne!(busy.kind(), std::io::ErrorKind::PermissionDenied, "{busy}");
+        assert!(busy.to_string().contains("busy: too many control connections") && !busy.to_string().contains("token"), "{busy}");
+        let other = handshake_error("{\"ok\":false,\"error\":\"something else\"}\n");
+        assert_ne!(other.kind(), std::io::ErrorKind::PermissionDenied, "{other}");
+        assert!(other.to_string().contains("something else"), "{other}");
+        let refused = handshake_error("{\"ok\":false,\"error\":\"authentication required\"}\n");
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied, "{refused}");
     }
 }

@@ -127,3 +127,20 @@ fn mcp_connect_sends_the_token() {
     assert_eq!(seen.first().map(|m| m["params"]["token"].clone()), Some(json!(TOKEN)), "{seen:?}");
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+/// `app --port HOST:PORT` refuses a host off this machine before connecting, as `mcp --connect`
+/// does, so the token never leaves it (192.0.2.0/24 is for documentation).
+#[test]
+fn app_refuses_a_host_that_is_not_loopback() {
+    let home = tmpdir("host");
+    let out = bin(&home)
+        .env("LOCALSLIDES_CONTROL_TOKEN", TOKEN)
+        .args(["app", "--port", "192.0.2.5:7990", "--method", "ui.inspect"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("loopback only") && !err.contains(TOKEN), "{err}");
+    std::fs::remove_dir_all(&home).unwrap();
+}

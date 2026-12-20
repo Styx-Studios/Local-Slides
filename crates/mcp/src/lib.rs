@@ -30,7 +30,8 @@ pub use tools::{ToolResult, call_tool, tool_definitions};
 /// Default control-channel port of the desktop app.
 pub const DEFAULT_PORT: u16 = 7979;
 
-/// `"7979"` → `"127.0.0.1:7979"`; `"host:port"` is kept as is.
+/// `"7979"` → `"127.0.0.1:7979"`; `"host:port"` is kept as is, unchecked ([`Remote`] refuses an
+/// address that isn't loopback; the CLI checks it first with `craft_mcp::remote::normalize_addr`).
 pub fn control_addr(s: &str) -> String {
     if s.parse::<u16>().is_ok() { format!("127.0.0.1:{s}") } else { s.to_string() }
 }

@@ -727,7 +727,7 @@ fn remark(args: &str) -> &str {
 }
 
 fn app(args: &[String]) -> Result<(), String> {
-    use localslides_mcp::{Backend, Remote, control_addr};
+    use localslides_mcp::{Backend, Remote};
     let mut port = localslides_mcp::DEFAULT_PORT.to_string();
     let mut method: Option<String> = None;
     let mut rest = vec![];
@@ -744,7 +744,10 @@ fn app(args: &[String]) -> Result<(), String> {
         }
     }
     // The app takes the control token from LOCALSLIDES_CONTROL_TOKEN or the file it wrote for this port.
-    let mut r = Remote::connect(&control_addr(&port)).map_err(|e| match e.kind() {
+    // A bare port means 127.0.0.1; a host that isn't loopback is refused before any connection,
+    // as with `mcp --connect`, so the token never leaves this machine.
+    let addr = craft_mcp::remote::normalize_addr(&port).map_err(|e| format!("app: {}", e.replacen("--connect", "--port", 1)))?;
+    let mut r = Remote::connect(&addr).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => format!("Local Slides app on port {port}: {e}"),
         _ => format!("no Local Slides app on port {port} ({e}); start it with `localslides --control {port}`"),
     })?;

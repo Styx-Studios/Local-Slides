@@ -20,9 +20,12 @@ so the first line of every connection must authenticate:
   is replaced at the next start on that port and stays after the app quits; it is only good for
   the run that wrote it.
 - Or choose the token yourself, at least 16 characters: `LOCALSLIDES_CONTROL_TOKEN=…` (preferred:
-  arguments are visible to other processes) or `--control-token …`. Then no file is written.
+  unlike arguments, it isn't shown in process lists) or `--control-token …`. Then no file is written.
 - Clients (`localslides-cli app`, `localslides-cli mcp --connect`) use `LOCALSLIDES_CONTROL_TOKEN`
   if set, else the token file of that port, so they work for the same user on the same machine.
+  They connect only to this machine (`127.0.0.1`, `localhost`, `::1`): another host is refused
+  before anything connects, and so is a name that resolves off the machine, so the token never
+  leaves it.
 
 A connection whose first line is not that request with the right token (another method, a wrong or
 missing token, a blank line, an HTTP request) gets `{"ok":false,"error":"authentication required"}`
