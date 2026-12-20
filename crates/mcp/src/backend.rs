@@ -145,7 +145,7 @@ fn authenticate(conn: &mut (BufReader<TcpStream>, TcpStream), token: &str) -> st
             "the app refused the control token (is LOCALSLIDES_CONTROL_TOKEN or the app's token file for this port out of date?)",
         )),
         // Every connection is taken: try again later.
-        Some(e) if e.starts_with("busy") => Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, format!("the app is busy: {e}"))),
+        Some(e) if e.starts_with("busy") => Err(std::io::Error::new(std::io::ErrorKind::ResourceBusy, format!("the app answered: {e}"))),
         Some(e) => Err(std::io::Error::other(format!("the app did not accept the connection: {e}"))),
         None => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the app's answer to the token is not a control reply")),
     }

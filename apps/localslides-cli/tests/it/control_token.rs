@@ -144,3 +144,43 @@ fn app_refuses_a_host_that_is_not_loopback() {
     assert!(err.contains("loopback only") && !err.contains(TOKEN), "{err}");
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+/// An app on the port that answers the token with `busy` is there: the CLI says it is busy, not
+/// that there is no app to start.
+#[test]
+fn a_busy_app_is_not_reported_as_absent() {
+    let home = tmpdir("busy");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fake = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let mut out: &TcpStream = &stream;
+        writeln!(out, "{}", json!({"ok": false, "error": "busy: too many control connections"})).unwrap();
+    });
+    let out = run_app(bin(&home).env("LOCALSLIDES_CONTROL_TOKEN", TOKEN), port);
+    fake.join().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("busy") && !err.contains("busy: busy"), "{err}");
+    assert!(!err.contains("start it with") && !err.contains("no Local Slides app"), "{err}");
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// Nothing on the port: the hint names the port alone, also for `localhost:PORT`.
+#[test]
+fn an_absent_app_is_told_by_its_port() {
+    let home = tmpdir("absent");
+    let out = bin(&home)
+        .env("LOCALSLIDES_CONTROL_TOKEN", TOKEN)
+        .args(["app", "--port", "localhost:1", "--method", "ui.inspect"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("no Local Slides app") && err.contains("start it with `localslides --control 1`"), "{err}");
+    std::fs::remove_dir_all(&home).unwrap();
+}

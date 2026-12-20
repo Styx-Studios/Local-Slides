@@ -747,9 +747,17 @@ fn app(args: &[String]) -> Result<(), String> {
     // A bare port means 127.0.0.1; a host that isn't loopback is refused before any connection,
     // as with `mcp --connect`, so the token never leaves this machine.
     let addr = craft_mcp::remote::normalize_addr(&port).map_err(|e| format!("app: {}", e.replacen("--connect", "--port", 1)))?;
-    let mut r = Remote::connect(&addr).map_err(|e| match e.kind() {
-        std::io::ErrorKind::PermissionDenied => format!("Local Slides app on port {port}: {e}"),
-        _ => format!("no Local Slides app on port {port} ({e}); start it with `localslides --control {port}`"),
+    let port = addr.rsplit(':').next().unwrap_or(&addr);
+    let mut r = Remote::connect(&addr).map_err(|e| {
+        use std::io::ErrorKind::{AddrNotAvailable, ConnectionRefused, ConnectionReset, NotFound, ResourceBusy, TimedOut};
+        match e.kind() {
+            // Nobody listening: refused, or on Windows a closed port that times out.
+            ConnectionRefused | TimedOut | NotFound | AddrNotAvailable | ConnectionReset => {
+                format!("no Local Slides app on port {port} ({e}); start it with `localslides --control {port}`")
+            }
+            ResourceBusy => format!("the Local Slides app on port {port} is busy, try again ({e})"),
+            _ => format!("the Local Slides app on port {port}: {e}"),
+        }
     })?;
     let parse = |s: Option<&String>| -> Result<Value, String> {
         s.map(|j| serde_json::from_str(j).map_err(|e| format!("bad JSON: {e}"))).transpose().map(|v| v.unwrap_or(json!({})))
