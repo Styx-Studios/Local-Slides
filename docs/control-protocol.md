@@ -3,6 +3,33 @@
 Start the app with `--control <port>`. The server listens on `127.0.0.1` only and speaks JSON
 lines: one request object per line, one reply per line.
 
+## Token
+
+Any program on the machine, and a web page that POSTs to `127.0.0.1`, can reach a loopback port,
+so the first line of every connection must authenticate:
+
+```json
+{"id": 0, "method": "auth", "params": {"token": "…"}}
+{"id": 0, "ok": true, "result": {"authenticated": true}}
+```
+
+- By default the app makes a 256-bit random token at start, keeps it in memory and writes it to
+  `control-<port>.token` in a folder only the user can open: `%USERPROFILE%\.localslides` on
+  Windows, `$XDG_RUNTIME_DIR/localslides` (else `~/.cache/localslides`) elsewhere, with mode 0700
+  for the folder and 0600 for the file. Standard error names the file, never the token. The file
+  is replaced at the next start on that port and stays after the app quits; it is only good for
+  the run that wrote it.
+- Or choose the token yourself, at least 16 characters: `LOCALSLIDES_CONTROL_TOKEN=…` (preferred:
+  arguments are visible to other processes) or `--control-token …`. Then no file is written.
+- Clients (`localslides-cli app`, `localslides-cli mcp --connect`) use `LOCALSLIDES_CONTROL_TOKEN`
+  if set, else the token file of that port, so they work for the same user on the same machine.
+
+A connection whose first line is not that request with the right token (another method, a wrong or
+missing token, a blank line, an HTTP request) gets `{"ok":false,"error":"authentication required"}`
+and is closed; nothing it sent runs. The first line is read only up to 4 KiB and must arrive within
+10 seconds in all, so a peer without the token can hold no more than that. The token is compared in
+constant time.
+
 A line that is not a JSON object with a string `method` (an HTTP request, text that isn't JSON,
 bytes that aren't UTF-8) gets one error reply and the server closes the connection; nothing sent
 after it runs. Blank lines are skipped.
@@ -13,8 +40,11 @@ boolean, and exactly one of `result` (success) or a string `error` (failure). It
 replies invalidate the connection and leave the command's outcome unknown; the client does not
 replay it. Unsolicited bytes already buffered between calls force a reconnect before sending.
 
-The server bounds what a client can hold: 16 connections at once (more get `{"ok":false,"error":"busy: …"}`
-and are closed), 16 MiB per request line (longer closes the connection), 64 queued requests (more are
+The server bounds what a client can hold: 16 connections at once, including those still sending the
+token (more get `{"ok":false,"error":"busy: …"}` and are closed), 4 KiB for the line before the token
+and 256 MiB per request line after it (room for a file of about 190 MB as base64 `data` in
+`insert.picture`, `insert.video`, `insert.audio` or `file.openBytes`; send a bigger file by `path`;
+a longer line closes the connection), 64 queued requests (more are
 answered `busy`), 10 minutes idle and 30 seconds per blocked reply write before the socket is closed, and
 60 seconds waiting for the UI (`"error":"timeout"`). A request still queued when that wait expires is
 abandoned: the UI skips it, so a retry cannot run it twice. If the UI had already started it, the reply

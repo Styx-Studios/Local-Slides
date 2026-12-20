@@ -133,7 +133,8 @@ calls it.
         summary: "run a command in the Local Slides app started with --control",
         details: "Sends one request to the Local Slides app started with `localslides --control PORT` (port 7979 by default)
 and prints its answer as JSON. COMMAND [PARAMS] runs a command, as run --cmd does; --method METHOD
-[PARAMS] calls a control-channel method such as ui.screenshot. PARAMS is a JSON object.
+[PARAMS] calls a control-channel method such as ui.screenshot. PARAMS is a JSON object. The app's
+control token is read from LOCALSLIDES_CONTROL_TOKEN, else from the file the app wrote for that port.
 
   localslides-cli app shape.insert '{\"preset\":\"star5\",\"rect\":[100,100,200,200]}'
   localslides-cli app --method ui.screenshot '{\"path\":\"/tmp/shot.png\"}'",
@@ -145,7 +146,8 @@ and prints its answer as JSON. COMMAND [PARAMS] runs a command, as run --cmd doe
         details: "Runs a Model Context Protocol server on stdin and stdout. It works on its own presentation without a
 window, or with --connect PORT (or host:port) on the Local Slides app started with --control PORT.
 A bare port means 127.0.0.1, where the app listens; a host that isn't loopback is refused before
-anything connects. --sample opens the sample presentation.
+anything connects. The app's control token is read from LOCALSLIDES_CONTROL_TOKEN, else from the file
+the app wrote for that port. --sample opens the sample presentation.
 
 --automation-read-root DIR and --automation-write-root DIR confine every file the agent's commands read
 (open, pictures, audio, video) and write (save, export, PDF) to those folders, links followed. Repeat either

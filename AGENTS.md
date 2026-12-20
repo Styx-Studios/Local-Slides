@@ -60,7 +60,9 @@ changing anything:** the rules below are the summary, not the whole.
 - `xtask/` — build/CI tasks (`cargo xtask ci`, `fmt`, `layers`, `bench`, `assets`)
 
 ## Agent-native (MCP)
-`crates/mcp` (stdio server + headless/`Remote` backends of the control channel, port with token) and
+`crates/mcp` (stdio server + headless/`Remote` backends of the control channel; the channel's token,
+handshake and token file are in `crates/mcp/src/control_auth.rs`, used by the app's
+`apps/localslides/src/control_server.rs` and by `Remote`) and
 `localslides-cli mcp` (headless or `--connect PORT|HOST:PORT`, loopback only). The suite's shared crate
 is **`craft-mcp`** (source `local-libs`, mirror in `libs/craft-libs/crates/mcp`), used here
 for `--connect`; `run --script` (alias of `--cmd-file`) accepts JSON Lines or an array of steps;

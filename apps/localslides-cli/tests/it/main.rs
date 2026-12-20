@@ -1,6 +1,9 @@
 mod cli;
 #[cfg(unix)]
 mod closed_stdout;
+// Integration tests: unwrapping and panicking on failure is fine here, unlike in shipped code (AGENTS.md).
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod control_token;
 mod convert;
 mod damaged;
 mod mold;

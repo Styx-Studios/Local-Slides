@@ -743,8 +743,11 @@ fn app(args: &[String]) -> Result<(), String> {
             other => rest.push(other.to_string()),
         }
     }
-    let mut r = Remote::connect(&control_addr(&port))
-        .map_err(|e| format!("no Local Slides app on port {port} ({e}); start it with `localslides --control {port}`"))?;
+    // The app takes the control token from LOCALSLIDES_CONTROL_TOKEN or the file it wrote for this port.
+    let mut r = Remote::connect(&control_addr(&port)).map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => format!("Local Slides app on port {port}: {e}"),
+        _ => format!("no Local Slides app on port {port} ({e}); start it with `localslides --control {port}`"),
+    })?;
     let parse = |s: Option<&String>| -> Result<Value, String> {
         s.map(|j| serde_json::from_str(j).map_err(|e| format!("bad JSON: {e}"))).transpose().map(|v| v.unwrap_or(json!({})))
     };
