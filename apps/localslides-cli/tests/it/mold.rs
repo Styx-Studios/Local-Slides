@@ -56,10 +56,24 @@ fn commands_search_filters_the_catalogue() {
     }
 }
 
+/// The CLI with no control token of the user's and user folders that don't exist, so `--connect`
+/// never reads the real token file.
+fn cli_without_token(args: &[&str]) -> Output {
+    let home = std::env::temp_dir().join(format!("localslides-cli-mould-no-home-{}", std::process::id()));
+    Command::new(env!("CARGO_BIN_EXE_localslides-cli"))
+        .args(args)
+        .env_remove("LOCALSLIDES_CONTROL_TOKEN")
+        .env("USERPROFILE", &home)
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &home)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn connect_takes_a_bare_port_and_refuses_a_public_host() {
-    let e = stderr(&cli(&["mcp", "--connect", "1"]));
+    let e = stderr(&cli_without_token(&["mcp", "--connect", "1"]));
     assert!(e.contains("127.0.0.1:1"), "{e}");
-    let e = stderr(&cli(&["mcp", "--connect", "192.168.1.5:7990"]));
+    let e = stderr(&cli_without_token(&["mcp", "--connect", "192.168.1.5:7990"]));
     assert!(e.contains("loopback only"), "{e}");
 }
