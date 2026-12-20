@@ -1,6 +1,11 @@
 //! Loopback JSON-lines control server: one request per line, one reply per line.
 //! This is the transport the MCP server (`localslides-cli mcp --connect`) wraps.
 //!
+//! The first line of a connection must authenticate with the app's token (see
+//! `localslides_mcp::control_auth`); one that doesn't is answered once and closed before anything
+//! it sent runs. Before that line only [`control_auth::MAX_AUTH_LINE`] bytes are read, within
+//! [`Limits::auth_timeout`] in all.
+//!
 //! The server only reads requests: a line that is not a JSON object with a string `method` (an
 //! HTTP request line, a stray `nc`, binary data) gets one error reply and the connection is
 //! closed, so nothing sent after it runs. Every resource a client can hold is bounded
@@ -14,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
+use localslides_mcp::control_auth;
 use localslides_ui_egui::ControlRequest;
 use serde_json::{Value, json};
 
@@ -22,7 +28,8 @@ use serde_json::{Value, json};
 pub struct Limits {
     /// Connections served at once; more are told `busy` and closed.
     pub max_clients: usize,
-    /// Longest request line in bytes (newline excluded); a longer one closes the connection.
+    /// Longest request line in bytes (newline excluded) once the peer has authenticated; a longer
+    /// one closes the connection. Before the token, [`control_auth::MAX_AUTH_LINE`] applies.
     pub max_line: usize,
     /// Requests waiting for the UI at once; more are answered `busy`.
     pub queue: usize,
@@ -32,33 +39,54 @@ pub struct Limits {
     pub write_timeout: Duration,
     /// How long a request waits for the UI's answer.
     pub reply_timeout: Duration,
+    /// How long a new connection may take to send its token, in total.
+    pub auth_timeout: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             max_clients: 16,
-            // Picture and media inserts carry base64 payloads: room for files of about 190 MB.
+            // Only an authenticated peer gets this far. The largest legitimate requests carry a
+            // whole file as base64 `data`: `insert.picture`, `insert.video`, `insert.audio` and
+            // `file.openBytes` (a deck). 256 MiB is room for a file of about 190 MB; a bigger one
+            // goes by `path`, which the engine reads up to 2 GiB.
             max_line: 256 * 1024 * 1024,
             queue: 64,
             idle_timeout: Duration::from_secs(600),
             write_timeout: Duration::from_secs(30),
             reply_timeout: Duration::from_secs(60),
+            auth_timeout: Duration::from_secs(10),
         }
     }
 }
 
-pub fn start(port: u16, ctx: egui::Context) -> Receiver<ControlRequest> {
-    match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => {
-            log::info!("control server listening on 127.0.0.1:{port}");
-            serve_listener(l, Limits::default(), ctx)
+/// The secret of this run: the one the user chose (`--control-token`, `LOCALSLIDES_CONTROL_TOKEN`),
+/// else 256 random bits from the operating system, written to a file only the user can read.
+/// Standard error names the file, never the token.
+fn make_token(port: u16, chosen: Option<String>) -> std::io::Result<String> {
+    if let Some(t) = chosen.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        if t.len() < control_auth::MIN_TOKEN_LEN {
+            return Err(std::io::Error::other(format!("the control token must have at least {} characters", control_auth::MIN_TOKEN_LEN)));
         }
-        Err(e) => {
-            log::error!("control server failed to bind 127.0.0.1:{port}: {e}");
-            sync_channel::<ControlRequest>(0).1
-        }
+        eprintln!("localslides: control channel on 127.0.0.1:{port} requires the token you set (clients: {})", control_auth::TOKEN_ENV);
+        return Ok(t);
     }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(format!("no random numbers for the control token: {e}")))?;
+    let token = control_auth::hex(&bytes);
+    let path = control_auth::write_token_file(port, &token)?;
+    eprintln!("localslides: control channel on 127.0.0.1:{port}; its token is in {} (localslides-cli reads it)", path.display());
+    Ok(token)
+}
+
+/// Listen on `127.0.0.1:port` with the token `chosen_token` or a made one; requests arrive on the
+/// returned receiver.
+pub fn start(port: u16, chosen_token: Option<String>, ctx: egui::Context) -> std::io::Result<Receiver<ControlRequest>> {
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let token: Arc<str> = make_token(port, chosen_token)?.into();
+    log::info!("control server listening on 127.0.0.1:{port}");
+    Ok(serve_listener(listener, token, Limits::default(), ctx))
 }
 
 /// How long the accepting thread waits after a failed accept. Accepting can keep failing, for
@@ -79,7 +107,7 @@ fn accepted<T>(incoming: impl Iterator<Item = std::io::Result<T>>, mut wait: imp
 }
 
 /// Accept connections on `listener` under `limits`; requests arrive on the returned receiver.
-fn serve_listener(listener: TcpListener, limits: Limits, ctx: egui::Context) -> Receiver<ControlRequest> {
+fn serve_listener(listener: TcpListener, token: Arc<str>, limits: Limits, ctx: egui::Context) -> Receiver<ControlRequest> {
     let (tx, rx) = sync_channel::<ControlRequest>(limits.queue.max(1));
     let active = Arc::new(AtomicUsize::new(0));
     let refusing = Arc::new(AtomicUsize::new(0));
@@ -95,9 +123,10 @@ fn serve_listener(listener: TcpListener, limits: Limits, ctx: egui::Context) -> 
             let slot = Slot(Arc::clone(&active));
             let tx = tx.clone();
             let ctx = ctx.clone();
+            let token = Arc::clone(&token);
             let spawned = std::thread::Builder::new().name("control-client".into()).spawn(move || {
                 let _slot = slot;
-                serve(stream, &tx, &ctx, limits);
+                serve(stream, &token, &tx, &ctx, limits);
             });
             if spawned.is_err() {
                 log::warn!("control server could not start a client thread");
@@ -241,13 +270,64 @@ fn close_politely(out: &TcpStream, reader: &mut BufReader<TcpStream>, grace: Dur
     }
 }
 
-fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context, limits: Limits) {
+/// Read the connection's first line (at most [`control_auth::MAX_AUTH_LINE`] bytes, within
+/// `limits.auth_timeout` in all) and check the token. The peer is answered either way; a refused
+/// one is closed. `true` when it may go on.
+fn authenticate(reader: &mut BufReader<TcpStream>, out: &mut TcpStream, token: &str, limits: Limits) -> bool {
+    let deadline = Instant::now().checked_add(limits.auth_timeout).unwrap_or_else(Instant::now);
+    let mut first = Vec::new();
+    let read = read_auth_line(reader, &mut first, deadline);
+    let verdict = match (read, std::str::from_utf8(&first)) {
+        (Ok(()), Ok(line)) if line.ends_with('\n') => control_auth::check_first_line(line, token),
+        _ => Err(json!({"ok": false, "error": "authentication required"})),
+    };
+    match verdict {
+        // From here on the idle timeout applies, on the handle that reads (see `read_auth_line`).
+        Ok(reply) => reader.get_ref().set_read_timeout(Some(limits.idle_timeout)).is_ok() && writeln!(out, "{reply}").is_ok(),
+        Err(reply) => {
+            // The connection closes either way; a peer that can't read the reason loses nothing.
+            let _ = writeln!(out, "{reply}");
+            close_politely(out, reader, limits.write_timeout.min(REFUSED_GRACE));
+            false
+        }
+    }
+}
+
+/// Read the first line, at most [`control_auth::MAX_AUTH_LINE`] bytes, by `deadline`.
+///
+/// The timeout goes on the handle the reader reads: on Windows a read timeout set on one handle of
+/// a `try_clone` pair can fail to apply to reads through the other. It is shortened before every
+/// read, so a peer sending one byte at a time can't stretch it.
+fn read_auth_line(reader: &mut BufReader<TcpStream>, line: &mut Vec<u8>, deadline: Instant) -> std::io::Result<()> {
+    let max = control_auth::MAX_AUTH_LINE;
+    while line.len() < max && line.last() != Some(&b'\n') {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        reader.get_ref().set_read_timeout(Some(left))?;
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        let room = max.saturating_sub(line.len());
+        let take = buf.iter().take(room).position(|b| *b == b'\n').map_or(buf.len().min(room), |i| i + 1);
+        line.extend(buf.iter().take(take));
+        reader.consume(take);
+    }
+    Ok(())
+}
+
+fn serve(stream: TcpStream, token: &str, tx: &SyncSender<ControlRequest>, ctx: &egui::Context, limits: Limits) {
     if stream.set_read_timeout(Some(limits.idle_timeout)).is_err() || stream.set_write_timeout(Some(limits.write_timeout)).is_err() {
         return;
     }
     let Ok(read) = stream.try_clone() else { return };
     let mut out = stream;
     let mut reader = BufReader::new(read);
+    if !authenticate(&mut reader, &mut out, token, limits) {
+        return;
+    }
     loop {
         let line = match read_line(&mut reader, limits.max_line) {
             Line::Text(t) => t,

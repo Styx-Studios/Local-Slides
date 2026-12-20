@@ -22,19 +22,34 @@ fn small() -> Limits {
         idle_timeout: Duration::from_millis(300),
         write_timeout: Duration::from_millis(300),
         reply_timeout: Duration::from_millis(300),
+        auth_timeout: Duration::from_millis(300),
     }
 }
+
+/// The token of the test servers: a value made up for the tests.
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 fn server(limits: Limits) -> (SocketAddr, Receiver<ControlRequest>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
-    (addr, serve_listener(l, limits, egui::Context::default()))
+    (addr, serve_listener(l, TOKEN.into(), limits, egui::Context::default()))
 }
 
-fn client(addr: SocketAddr) -> (BufReader<TcpStream>, TcpStream) {
+/// A connection that hasn't sent anything yet.
+fn raw_client(addr: SocketAddr) -> (BufReader<TcpStream>, TcpStream) {
     let s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     (BufReader::new(s.try_clone().unwrap()), s)
+}
+
+/// A connection that has sent the token and read the server's answer to it (a peer refused as
+/// busy reads that instead, and then finds the connection closed).
+fn client(addr: SocketAddr) -> (BufReader<TcpStream>, TcpStream) {
+    let (mut r, mut w) = raw_client(addr);
+    writeln!(w, "{}", control_auth::auth_line(0, TOKEN)).unwrap();
+    let mut answer = String::new();
+    let _ = r.read_line(&mut answer);
+    (r, w)
 }
 
 fn reply(r: &mut BufReader<TcpStream>) -> Option<Value> {
@@ -140,7 +155,7 @@ fn a_pipelined_peer_refused_as_busy_still_reads_why() {
     writeln!(hw, r#"{{"id":1,"method":"m"}}"#).unwrap();
     assert!(reply(&mut hr).is_some());
     for _ in 0..50 {
-        let (mut r, mut w) = client(addr);
+        let (mut r, mut w) = raw_client(addr);
         let _ = w.write_all(b"{\"id\":2,\"method\":\"m\"}\n");
         let replies = replies_until_closed(&mut r);
         assert_eq!(replies.len(), 1, "{replies:?}");
@@ -159,9 +174,9 @@ fn silent_refused_peers_do_not_delay_the_next_refusal() {
     writeln!(hw, r#"{{"id":1,"method":"m"}}"#).unwrap();
     assert!(reply(&mut hr).is_some());
     // Twenty drains of 250 ms each, one after another, would take five seconds.
-    let silent: Vec<_> = (0..MAX_REFUSING + 4).map(|_| client(addr)).collect();
+    let silent: Vec<_> = (0..MAX_REFUSING + 4).map(|_| raw_client(addr)).collect();
     let start = Instant::now();
-    let (mut r, _w) = client(addr);
+    let (mut r, _w) = raw_client(addr);
     let refused = reply(&mut r).unwrap();
     assert!(refused["error"].as_str().unwrap_or_default().starts_with("busy"), "{refused}");
     assert!(start.elapsed() < Duration::from_secs(1), "refused after {:?}", start.elapsed());
@@ -224,7 +239,7 @@ fn connection_limit_refuses_then_frees_slot() {
     // Make sure both are being served before the third arrives.
     writeln!(bw, r#"{{"id":1,"method":"m"}}"#).unwrap();
     assert!(reply(&mut br).is_some());
-    let (mut cr, _cw) = client(addr);
+    let (mut cr, _cw) = raw_client(addr);
     let v = reply(&mut cr).unwrap();
     assert!(v["error"].as_str().unwrap().starts_with("busy"));
     drop(a);
@@ -296,4 +311,154 @@ fn a_request_already_started_when_the_reply_times_out_reports_an_unknown_outcome
     let v = reply(&mut r).unwrap();
     assert!(v["error"].as_str().unwrap().contains("outcome is unknown"), "{v}");
     ui.join().unwrap();
+}
+
+/// A peer that never sends the token gets nothing run: neither the request it sends first nor
+/// anything after it. One refusal, then the connection closes.
+#[test]
+fn a_request_without_the_token_is_not_run() {
+    let (addr, rx) = server(Limits { max_line: 512, ..small() });
+    let (mut r, mut w) = raw_client(addr);
+    writeln!(w, r#"{{"id":1,"method":"engine.execute","params":{{"command":"slide.new"}}}}"#).unwrap();
+    writeln!(w, r#"{{"id":2,"method":"ui.inspect"}}"#).unwrap();
+    let replies = replies_until_closed(&mut r);
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0]["ok"], false, "{replies:?}");
+    assert!(rx.try_recv().is_err(), "a request without the token was dispatched");
+}
+
+/// A wrong token is refused like a missing one, and nothing sent after it runs.
+#[test]
+fn a_wrong_token_is_refused_and_nothing_after_it_runs() {
+    let (addr, rx) = server(Limits { max_line: 512, ..small() });
+    let (mut r, mut w) = raw_client(addr);
+    writeln!(w, r#"{{"id":1,"method":"auth","params":{{"token":"ffffffffffffffffffffffffffffffff"}}}}"#).unwrap();
+    writeln!(w, r#"{{"id":2,"method":"engine.execute","params":{{"command":"slide.new"}}}}"#).unwrap();
+    let replies = replies_until_closed(&mut r);
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0]["error"], "authentication required", "{replies:?}");
+    assert!(rx.try_recv().is_err(), "a request after a wrong token was dispatched");
+}
+
+/// A stranger can't make the app buffer a huge line: before the token, a first line is read
+/// only up to a few KiB, then refused and the connection closed, while the peer is still
+/// sending it.
+#[test]
+fn a_huge_first_line_is_refused_before_it_is_read() {
+    let (addr, rx) = server(Limits { idle_timeout: Duration::from_secs(30), ..Limits::default() });
+    let (mut r, w) = raw_client(addr);
+    let start = Instant::now();
+    // The line never ends; it is written from another thread so the reply can be read meanwhile.
+    let writer = std::thread::spawn(move || {
+        let mut w = w;
+        let chunk = vec![b'x'; 64 << 10];
+        for _ in 0..64 {
+            if w.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    });
+    let v = reply(&mut r).expect("the server answered before the line ended");
+    assert_eq!(v["ok"], false, "{v}");
+    assert!(start.elapsed() < Duration::from_secs(4), "refused after {:?}", start.elapsed());
+    drop(r);
+    writer.join().unwrap();
+    assert!(rx.try_recv().is_err());
+}
+
+/// The right token opens the connection: its answer says so, and the requests after it run.
+#[test]
+fn the_token_opens_the_connection() {
+    let (addr, rx) = server(small());
+    ui(rx);
+    let (mut r, mut w) = raw_client(addr);
+    writeln!(w, "{}", control_auth::auth_line(5, TOKEN)).unwrap();
+    writeln!(w, r#"{{"id":6,"method":"ui.inspect"}}"#).unwrap();
+    let hello = reply(&mut r).unwrap();
+    assert_eq!((hello["id"].clone(), hello["ok"].clone(), hello["result"]["authenticated"].clone()), (json!(5), json!(true), json!(true)), "{hello}");
+    let v = reply(&mut r).unwrap();
+    assert_eq!((v["id"].clone(), v["result"].clone()), (json!(6), json!("ui.inspect")), "{v}");
+}
+
+/// Anything but the token first is refused the same way, and the request after it never runs:
+/// another method, a blank line, an HTTP request, the token without the `auth` method.
+#[test]
+fn anything_but_the_token_first_closes_the_connection() {
+    let (addr, rx) = server(Limits { max_line: 512, ..small() });
+    for first in [
+        r#"{"id":1,"method":"app.save","params":{"path":"x.pptx"}}"#.to_string(),
+        String::new(),
+        "POST / HTTP/1.1".to_string(),
+        format!(r#"{{"id":1,"method":"ui.inspect","params":{{"token":"{TOKEN}"}}}}"#),
+        control_auth::auth_line(1, &TOKEN.to_uppercase()),
+    ] {
+        let (mut r, mut w) = raw_client(addr);
+        write!(w, "{first}\n{{\"id\":2,\"method\":\"ui.inspect\"}}\n").unwrap();
+        let replies = replies_until_closed(&mut r);
+        assert_eq!(replies.len(), 1, "{first}: {replies:?}");
+        assert_eq!(replies[0]["error"], "authentication required", "{first}");
+    }
+    assert!(rx.try_recv().is_err(), "a request after a refused first line was dispatched");
+}
+
+/// Whether the server closed `c` (end of stream, or a refusal and then end of stream) within
+/// `within`, and how long it took.
+fn closed_within(c: TcpStream, within: Duration) -> (bool, Duration) {
+    let start = Instant::now();
+    c.set_read_timeout(Some(within)).unwrap();
+    let mut r = BufReader::new(c);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match r.read_line(&mut line) {
+            Ok(0) => return (true, start.elapsed()),
+            Ok(_) => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return (false, start.elapsed()),
+            Err(_) => return (true, start.elapsed()),
+        }
+    }
+}
+
+/// The token deadline is for the whole first line: neither a silent peer nor one sending a byte
+/// at a time keeps the connection (and its slot) past it, though the idle timeout is long.
+#[test]
+fn a_silent_or_slow_peer_is_closed_at_the_auth_deadline() {
+    let (addr, rx) = server(Limits { max_clients: 4, idle_timeout: Duration::from_secs(30), ..small() });
+    ui(rx);
+    let (_, silent) = raw_client(addr);
+    let (_, slow) = raw_client(addr);
+    let mut drip = slow.try_clone().unwrap();
+    let dripping = std::thread::spawn(move || {
+        for b in control_auth::auth_line(1, TOKEN).bytes() {
+            if drip.write_all(&[b]).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let (closed, took) = closed_within(silent, Duration::from_secs(5));
+    assert!(closed && took < Duration::from_secs(3), "silent peer kept for {took:?}");
+    let (closed, took) = closed_within(slow, Duration::from_secs(5));
+    assert!(closed && took < Duration::from_secs(3), "byte-at-a-time peer kept for {took:?}");
+    dripping.join().unwrap();
+}
+
+#[test]
+fn a_chosen_token_must_be_long_enough() {
+    assert!(make_token(1, Some("short".into())).is_err());
+    assert_eq!(make_token(1, Some(format!(" {TOKEN} "))).unwrap(), TOKEN);
+}
+
+/// End to end: the MCP crate's `Remote` backend, as `localslides-cli app` and `mcp --connect` use
+/// it, talks to this server with the token, and a wrong token gets no connection.
+#[test]
+fn the_remote_backend_talks_to_the_server_with_the_token() {
+    use localslides_mcp::{Backend, Remote};
+    let (addr, rx) = server(Limits { max_line: 4096, ..small() });
+    ui(rx);
+    let mut remote = Remote::connect_with_token(&addr.to_string(), TOKEN.into()).unwrap();
+    assert_eq!(remote.call("ui.inspect", json!({})), Ok(json!("ui.inspect")));
+    assert_eq!(remote.call("document.inspect", json!({})), Ok(json!("document.inspect")));
+    let refused = Remote::connect_with_token(&addr.to_string(), "ffffffffffffffffffffffffffffffff".into()).err().unwrap();
+    assert_eq!(refused.kind(), ErrorKind::PermissionDenied, "{refused}");
 }

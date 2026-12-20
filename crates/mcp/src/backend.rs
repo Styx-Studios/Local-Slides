@@ -24,14 +24,23 @@ pub trait Backend {
 /// A running Local Slides app, reached through its loopback control port.
 pub struct Remote {
     addr: String,
+    token: String,
     conn: Option<(BufReader<TcpStream>, TcpStream)>,
     next_id: u64,
 }
 
 impl Remote {
-    /// Connect to `addr` (`127.0.0.1:7979`), failing fast when nothing is listening.
+    /// Connect to `addr` (`127.0.0.1:7979`), failing fast when nothing is listening. The app
+    /// requires a token: `LOCALSLIDES_CONTROL_TOKEN`, else the file the app wrote for this port
+    /// (see [`crate::control_auth`]).
     pub fn connect(addr: &str) -> std::io::Result<Self> {
-        let mut r = Self { addr: addr.to_string(), conn: None, next_id: 1 };
+        let token = crate::control_auth::client_token(addr).map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+        Self::connect_with_token(addr, token)
+    }
+
+    /// Like [`Remote::connect`] with a token the caller already has.
+    pub fn connect_with_token(addr: &str, token: String) -> std::io::Result<Self> {
+        let mut r = Self { addr: addr.to_string(), token, conn: None, next_id: 1 };
         r.reconnect()?;
         Ok(r)
     }
@@ -50,7 +59,9 @@ impl Remote {
                     // The app answers within 60 s (its own timeout); leave headroom.
                     s.set_read_timeout(Some(Duration::from_secs(90))).ok();
                     let read = s.try_clone()?;
-                    self.conn = Some((BufReader::new(read), s));
+                    let mut conn = (BufReader::new(read), s);
+                    authenticate(&mut conn, &self.token)?;
+                    self.conn = Some(conn);
                     return Ok(());
                 }
                 Err(e) => last = e,
@@ -101,6 +112,25 @@ impl Remote {
                 .ok_or_else(|| invalid("failed control reply has no error string".to_string())),
             _ => Err(invalid("control reply has an invalid envelope".to_string())),
         }
+    }
+}
+
+/// The handshake every connection starts with: the app closes one that doesn't send the token first.
+fn authenticate(conn: &mut (BufReader<TcpStream>, TcpStream), token: &str) -> std::io::Result<()> {
+    let (reader, writer) = conn;
+    writer.write_all(format!("{}\n", crate::control_auth::auth_line(0, token)).as_bytes())?;
+    writer.flush()?;
+    let mut reply = Vec::new();
+    // The reply to the handshake is short; a peer that isn't the app can't make it long.
+    let n = reader.take(64 * 1024).read_until(b'\n', &mut reply)?;
+    let ok = n > 0 && serde_json::from_slice::<Value>(&reply).ok().and_then(|v| v.get("ok").and_then(Value::as_bool)) == Some(true);
+    if ok {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the app refused the control token (is LOCALSLIDES_CONTROL_TOKEN or the app's token file for this port out of date?)",
+        ))
     }
 }
 
@@ -155,6 +185,23 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    const TOKEN: &str = "test-token-0123456789abcdef";
+
+    /// Answer the handshake a connection starts with, as the app does. False when the client
+    /// went away or did not send [`TOKEN`] first.
+    fn handshake(mut stream: &TcpStream) -> bool {
+        let mut line = String::new();
+        if BufReader::new(stream).read_line(&mut line).unwrap_or(0) == 0 {
+            return false;
+        }
+        let Ok(reply) = crate::control_auth::check_first_line(&line, TOKEN) else { return false };
+        stream.write_all(format!("{reply}\n").as_bytes()).is_ok()
+    }
+
+    fn connect(addr: &str) -> Remote {
+        Remote::connect_with_token(addr, TOKEN.into()).expect("connect")
+    }
+
     fn reply_once(reply: Vec<u8>) -> (Remote, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr").to_string();
@@ -162,13 +209,14 @@ mod tests {
             let (mut stream, _) = listener.accept().expect("accept");
             stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
             stream.set_write_timeout(Some(Duration::from_secs(5))).expect("write timeout");
+            assert!(handshake(&stream), "the client sends the token first");
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).expect("request");
             assert_eq!(serde_json::from_str::<Value>(&line).expect("JSON")["id"], 1);
             // An oversized reply may be rejected before the peer finishes writing it.
             let _ = stream.write_all(&reply);
         });
-        (Remote::connect(&addr).expect("connect"), peer)
+        (connect(&addr), peer)
     }
 
     #[test]
@@ -261,6 +309,7 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let (mut first, _) = listener.accept().expect("first connection");
             first.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+            assert!(handshake(&first));
             let mut line = String::new();
             BufReader::new(&first).read_line(&mut line).expect("initial request");
             // Even a stale frame whose ID happens to match must not answer a new request.
@@ -272,12 +321,13 @@ mod tests {
             if !sent_on_stale {
                 let (mut fresh, _) = listener.accept().expect("fresh connection");
                 fresh.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+                assert!(handshake(&fresh), "the fresh connection sends the token first");
                 BufReader::new(&fresh).read_line(&mut line).expect("fresh request");
                 fresh.write_all(b"{\"id\":2,\"ok\":false,\"error\":\"rejected\"}\n").expect("actual reply");
             }
             sent_on_stale
         });
-        let mut remote = Remote::connect(&addr).expect("connect");
+        let mut remote = connect(&addr);
         assert_eq!(remote.call("document.inspect", json!({})), Ok(json!("first")));
         // Force the stale frame into BufReader, where a socket-only peek cannot see it.
         assert!(!remote.conn.as_mut().expect("connection").0.fill_buf().expect("buffer").is_empty());
@@ -295,6 +345,9 @@ mod tests {
         let count = Arc::clone(&executed);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if !handshake(&stream) {
+                    continue;
+                }
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -308,7 +361,7 @@ mod tests {
                 // The first request is executed, then the connection drops without a reply.
             }
         });
-        let mut remote = Remote::connect(&addr).expect("connect");
+        let mut remote = connect(&addr);
         let err = remote.call("engine.execute", json!({})).expect_err("lost reply must be an error");
         assert!(err.contains("may or may not have run"), "{err}");
         assert_eq!(executed.load(Ordering::SeqCst), 1, "the command must not be replayed");
@@ -330,8 +383,12 @@ mod tests {
                 if first {
                     // The app restarts: the first connection closes before any request arrives.
                     first = false;
+                    assert!(handshake(&stream));
                     drop(stream);
                     let _ = closed_tx.send(());
+                    continue;
+                }
+                if !handshake(&stream) {
                     continue;
                 }
                 let mut reader = BufReader::new(&stream);
@@ -344,10 +401,33 @@ mod tests {
                 let _ = w.write_all(b"{\"id\":1,\"ok\":true,\"result\":null}\n");
             }
         });
-        let mut remote = Remote::connect(&addr).expect("connect");
+        let mut remote = connect(&addr);
         closed_rx.recv().expect("server closed the first connection");
         std::thread::sleep(Duration::from_millis(200));
         assert!(remote.call("engine.execute", json!({})).is_ok(), "a request that never left must be sent on a fresh connection");
         assert_eq!(executed.load(Ordering::SeqCst), 1);
+    }
+
+    /// Every connection opens with the token, and one the app refuses fails to connect, so no
+    /// request is ever written to it.
+    #[test]
+    fn a_refused_token_fails_the_connection_before_any_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).expect("first line");
+            let refused = crate::control_auth::check_first_line(&line, "another-token-0123456789").expect_err("a wrong token");
+            stream.write_all(format!("{refused}\n").as_bytes()).expect("refusal");
+            // Nothing else arrives: the client gave up after the refusal.
+            line.clear();
+            BufReader::new(&stream).read_line(&mut line).unwrap_or(0)
+        });
+        let err = Remote::connect_with_token(&addr, TOKEN.into()).err().expect("a refused token fails");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+        assert!(err.to_string().contains("LOCALSLIDES_CONTROL_TOKEN"), "{err}");
+        assert_eq!(peer.join().expect("peer"), 0, "a request was sent after the refusal");
     }
 }

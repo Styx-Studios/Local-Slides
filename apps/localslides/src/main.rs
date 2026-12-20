@@ -1,12 +1,14 @@
 //! Local Slides desktop app.
 //!
-//! Usage: `localslides [--control <port>] [--sample] [--show] [files…]`
+//! Usage: `localslides [--control <port>] [--control-token <token>] [--sample] [--show] [files…]`
 //! A PowerPoint Show (`.ppsx`) given last starts its slide show, as a double-click does in PowerPoint.
 //! `localslides --help` prints the flags and exits. `localslides --version` prints the version and exits.
 //!
 //! `--control <port>` (or `LOCALSLIDES_CONTROL_PORT`) starts a localhost JSON-lines control server:
-//! `{"id":1,"method":"ui.inspect","params":{}}` → `{"id":1,"ok":true,"result":…}`.
-//! See `localslides_ui_egui::control` for the methods.
+//! `{"id":1,"method":"ui.inspect","params":{}}` → `{"id":1,"ok":true,"result":…}`. Each connection
+//! authenticates first with the run's token: one the user chose (`--control-token` or
+//! `LOCALSLIDES_CONTROL_TOKEN`), else a random one written to a file only the user can read (see
+//! `control_server`). See `localslides_ui_egui::control` for the methods.
 //!
 //! `log` records go to standard error and `<settings dir>/logs/localslides.log` (`RUST_LOG` sets the
 //! levels); see [`logging`].
@@ -139,13 +141,16 @@ fn services() -> Services {
 const APP_ID: &str = "com.local.localslides";
 
 const USAGE: &str = "\
-Usage: localslides [--control PORT] [--sample] [--show] [FILE...]
+Usage: localslides [--control PORT] [--control-token TOKEN] [--sample] [--show] [FILE...]
 
-  --control PORT  JSON control server on 127.0.0.1:PORT
-  --sample        open the sample presentation
-  --show          start the slide show
-  --help, -h      print this help and exit
-  --version, -V   print the version and exit
+  --control PORT         JSON control server on 127.0.0.1:PORT (also LOCALSLIDES_CONTROL_PORT)
+  --control-token TOKEN  the token its clients must send first, at least 16 characters (also
+                         LOCALSLIDES_CONTROL_TOKEN, which other processes can't see); without
+                         one the app makes one and writes it to a file only you can read
+  --sample               open the sample presentation
+  --show                 start the slide show
+  --help, -h             print this help and exit
+  --version, -V          print the version and exit
 
 A PowerPoint Show (.ppsx) given last starts its slide show.
 ";
@@ -153,11 +158,11 @@ A PowerPoint Show (.ppsx) given last starts its slide show.
 enum Startup {
     Help,
     Version,
-    Run { control_port: Option<u16>, files: Vec<String>, sample: bool, show: bool },
+    Run { control_port: Option<u16>, control_token: Option<String>, files: Vec<String>, sample: bool, show: bool },
 }
 
 /// `--help` and `--version` leave before the window and the log file.
-fn startup(mut control_port: Option<u16>, args: impl IntoIterator<Item = String>) -> Startup {
+fn startup(mut control_port: Option<u16>, mut control_token: Option<String>, args: impl IntoIterator<Item = String>) -> Startup {
     let mut files = Vec::new();
     let mut sample = false;
     let mut show = false;
@@ -165,6 +170,7 @@ fn startup(mut control_port: Option<u16>, args: impl IntoIterator<Item = String>
     while let Some(a) = args.next() {
         match a.as_str() {
             "--control" => control_port = args.next().and_then(|p| p.parse().ok()),
+            "--control-token" => control_token = args.next(),
             "--sample" => sample = true,
             "--show" => show = true,
             "--version" | "-V" => return Startup::Version,
@@ -174,7 +180,7 @@ fn startup(mut control_port: Option<u16>, args: impl IntoIterator<Item = String>
             _ => files.push(a),
         }
     }
-    Startup::Run { control_port, files, sample, show }
+    Startup::Run { control_port, control_token, files, sample, show }
 }
 
 fn app_icon() -> Option<egui::IconData> {
@@ -195,8 +201,10 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    let (control_port, files, sample, show) =
-        match startup(std::env::var("LOCALSLIDES_CONTROL_PORT").ok().and_then(|p| p.parse().ok()), std::env::args().skip(1)) {
+    let env_port = std::env::var("LOCALSLIDES_CONTROL_PORT").ok().and_then(|p| p.parse().ok());
+    let env_token = std::env::var("LOCALSLIDES_CONTROL_TOKEN").ok();
+    let (control_port, control_token, files, sample, show) =
+        match startup(env_port, env_token, std::env::args().skip(1)) {
             Startup::Help => {
                 print!("{USAGE}");
                 return Ok(());
@@ -205,7 +213,7 @@ fn main() -> eframe::Result {
                 println!("localslides {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            Startup::Run { control_port, files, sample, show } => (control_port, files, sample, show),
+            Startup::Run { control_port, control_token, files, sample, show } => (control_port, control_token, files, sample, show),
         };
     log::info!("Local Slides {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     // The log file lives under the settings directory; opened after the arguments, so `--help` and
@@ -289,8 +297,10 @@ fn main() -> eframe::Result {
             }
             app.integrated_titlebar = cfg!(target_os = "macos");
             if let Some(port) = control_port {
-                let rx = control_server::start(port, cc.egui_ctx.clone());
-                app = app.with_control(rx);
+                match control_server::start(port, control_token.clone(), cc.egui_ctx.clone()) {
+                    Ok(rx) => app = app.with_control(rx),
+                    Err(e) => log::error!("control channel on port {port}: {e}"),
+                }
             }
             if sample && let Err(e) = localslides_engine::sample::open_sample(&mut app.session) {
                 log::error!("sample: {e}");
@@ -344,23 +354,38 @@ mod tests {
 
     #[test]
     fn help_exits_instead_of_opening_a_file() {
-        assert!(matches!(startup(None, ["--help".to_string()]), Startup::Help));
-        assert!(matches!(startup(None, ["-h".to_string()]), Startup::Help));
-        assert!(matches!(startup(None, ["talk.pptx".to_string(), "--help".to_string()]), Startup::Help));
-        assert!(matches!(startup(None, ["--version".to_string()]), Startup::Version));
-        let launch = startup(Some(9), ["--sample".to_string(), "--control".to_string(), "4242".to_string(), "talk.pptx".to_string()]);
+        assert!(matches!(startup(None, None, ["--help".to_string()]), Startup::Help));
+        assert!(matches!(startup(None, None, ["-h".to_string()]), Startup::Help));
+        assert!(matches!(startup(None, None, ["talk.pptx".to_string(), "--help".to_string()]), Startup::Help));
+        assert!(matches!(startup(None, None, ["--version".to_string()]), Startup::Version));
+        let launch = startup(Some(9), None, ["--sample".to_string(), "--control".to_string(), "4242".to_string(), "talk.pptx".to_string()]);
         assert!(matches!(launch, Startup::Run { .. }));
-        if let Startup::Run { control_port, files, sample, show } = launch {
+        if let Startup::Run { control_port, control_token, files, sample, show } = launch {
             assert_eq!(control_port, Some(4242));
+            assert_eq!(control_token, None);
             assert_eq!(files, ["talk.pptx".to_string()]);
             assert!(sample);
             assert!(!show);
         }
     }
 
+    /// `--control-token` wins over `LOCALSLIDES_CONTROL_TOKEN`, and its value is not a file.
+    #[test]
+    fn the_control_token_comes_from_the_flag_or_the_environment() {
+        let args = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let token = |launch: Startup| match launch {
+            Startup::Run { control_token, files, .. } => (control_token, files),
+            _ => (None, vec!["not a run".to_string()]),
+        };
+        let from_env = startup(None, Some("from-the-environment".into()), args(&["--control", "1"]));
+        assert_eq!(token(from_env), (Some("from-the-environment".to_string()), vec![]));
+        let from_flag = startup(None, Some("from-the-environment".into()), args(&["--control-token", "from-the-flag-0123", "talk.pptx"]));
+        assert_eq!(token(from_flag), (Some("from-the-flag-0123".to_string()), vec!["talk.pptx".to_string()]));
+    }
+
     #[test]
     fn finder_process_serial_number_is_not_a_file() {
-        let launch = startup(None, ["-psn_0_1234567".to_string(), "talk.pptx".to_string()]);
+        let launch = startup(None, None, ["-psn_0_1234567".to_string(), "talk.pptx".to_string()]);
         assert!(matches!(launch, Startup::Run { .. }));
         if let Startup::Run { files, .. } = launch {
             assert_eq!(files, ["talk.pptx".to_string()]);
