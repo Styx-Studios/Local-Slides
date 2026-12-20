@@ -181,7 +181,8 @@ mod tests {
 
     #[test]
     fn the_token_file_lives_in_a_folder_of_the_user() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| OsString::from(v));
+        let env =
+            |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| OsString::from(v));
         let win = token_path_in(7979, true, env(&[("USERPROFILE", "C:/Users/u"), ("XDG_RUNTIME_DIR", "/run/user/1")]));
         assert_eq!(win, Some(PathBuf::from("C:/Users/u").join(".localslides").join("control-7979.token")));
         let run = token_path_in(1, false, env(&[("XDG_RUNTIME_DIR", "/run/user/1"), ("HOME", "/home/u")]));

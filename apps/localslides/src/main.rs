@@ -203,18 +203,17 @@ fn main() -> eframe::Result {
     }
     let env_port = std::env::var("LOCALSLIDES_CONTROL_PORT").ok().and_then(|p| p.parse().ok());
     let env_token = std::env::var("LOCALSLIDES_CONTROL_TOKEN").ok();
-    let (control_port, control_token, files, sample, show) =
-        match startup(env_port, env_token, std::env::args().skip(1)) {
-            Startup::Help => {
-                print!("{USAGE}");
-                return Ok(());
-            }
-            Startup::Version => {
-                println!("localslides {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
-            }
-            Startup::Run { control_port, control_token, files, sample, show } => (control_port, control_token, files, sample, show),
-        };
+    let (control_port, control_token, files, sample, show) = match startup(env_port, env_token, std::env::args().skip(1)) {
+        Startup::Help => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        Startup::Version => {
+            println!("localslides {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Startup::Run { control_port, control_token, files, sample, show } => (control_port, control_token, files, sample, show),
+    };
     log::info!("Local Slides {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     // The log file lives under the settings directory; opened after the arguments, so `--help` and
     // `--version` leave no file behind. Records logged until now are written to it first.
