@@ -145,8 +145,9 @@ Usage: localslides [--control PORT] [--control-token TOKEN] [--sample] [--show] 
 
   --control PORT         JSON control server on 127.0.0.1:PORT (also LOCALSLIDES_CONTROL_PORT)
   --control-token TOKEN  the token its clients must send first, at least 16 characters (also
-                         LOCALSLIDES_CONTROL_TOKEN, which other processes can't see); without
-                         one the app makes one and writes it to a file only you can read
+                         LOCALSLIDES_CONTROL_TOKEN, which, unlike arguments, isn't shown in
+                         process lists); without one the app makes one and writes it to a
+                         file only you can read
   --sample               open the sample presentation
   --show                 start the slide show
   --help, -h             print this help and exit
