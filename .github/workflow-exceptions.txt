@@ -53,14 +53,6 @@ subst Local App => Local Slides
 +          pacman -Syu --noconfirm rust clang lld alsa-lib
        - name: Build --locked
 
-@@ release.yml | one release run per tag at a time (per-user and per-machine MSIs)
-   contents: read
-+
-+concurrency:
-+  group: release-${{ github.ref }}
-+  cancel-in-progress: false
- 
-
 @@ release.yml | optional code-signing secrets for sign.ps1 (unset today: Windows builds ship unsigned)
          run: powershell -ExecutionPolicy Bypass -File packaging/windows/package.ps1
 +        env:
