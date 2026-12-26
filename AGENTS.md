@@ -101,7 +101,7 @@ repeatable (multi-root, as in deckcraft). Docs: `docs/mcp.md`.
   has it. That is the only copy of the text (`text_held`, `notes_held`): the field keeps no draft. What it is typed over
   (`Typed::over`) is compared before it is used, and text over something that an undo or another command changed or
   took away is dropped. An id kept in egui for a slide or a shape has the presentation's `uid` in it: two new
-  presentations have the same slide ids. Nothing is kept by the number of a slide, line, section or comment alone.
+  presentations have the same slide ids. No typed text is kept by the number of a slide, line, section or comment alone.
 - **The question about saving** is opened by `ask_to_save` alone, which puts the update's offer away: it is drawn over all.
 - **The end of the Windows session** asks nothing and writes no file of the person's: `apps/localslides/src/recovery.rs`
   writes an AutoRecover copy of every unsaved presentation of every window, on a thread, and waits 1.5 seconds at most

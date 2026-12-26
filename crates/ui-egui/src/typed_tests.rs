@@ -392,16 +392,22 @@ fn text_typed_in_something_undone_goes_to_nothing_else() {
 /// A command puts a line before the one being typed: what is typed is not the text of the line that has its number.
 #[test]
 fn a_line_typed_does_not_go_over_the_one_that_takes_its_number() {
-    let (ctx, mut app) = windows(&["One"]);
-    app.ui.pane = Some("smartart".into());
-    type_in(&ctx, &mut app, 0, FIELDS[3].2, "Zyx");
-    app.run("smartArt.addNode", json!({"index": 0, "position": "before"})).unwrap();
-    for _ in 0..3 {
-        frame(&ctx, &mut app);
+    // Its text tells the line from that one, or, when they have the same, the number of lines.
+    for (first, second) in [("Node", "Next"), ("Same", "Same")] {
+        let (ctx, mut app) = windows(&["One"]);
+        for (index, text) in [first, second].into_iter().enumerate() {
+            app.run("smartArt.setNodes", json!({"index": index, "text": text})).unwrap();
+        }
+        app.ui.pane = Some("smartart".into());
+        type_in(&ctx, &mut app, 0, FIELDS[3].2, "Zyx");
+        app.run("smartArt.addNode", json!({"index": 0, "position": "before"})).unwrap();
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        app.settle_typed_text();
+        let nodes = localslides_engine::cmd::smartart::selected(app.session.active().unwrap()).unwrap().1.nodes;
+        assert_eq!(nodes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["", first, second]);
     }
-    app.settle_typed_text();
-    let nodes = localslides_engine::cmd::smartart::selected(app.session.active().unwrap()).unwrap().1.nodes;
-    assert_eq!(nodes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["", "Node", "Next"]);
 }
 
 /// Shift+click adds a shape to the selection while the text of the first is still in its field.

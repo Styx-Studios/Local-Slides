@@ -372,6 +372,32 @@ fn korean_composes_in_the_notes_pane() {
     assert_eq!(d.doc.slides[1].notes_text(), "");
 }
 
+/// Ctrl+S in the middle of a composition: the file has the letters of the moment, and the presentation is
+/// unsaved again when the composition ends, with its text and nothing else.
+#[test]
+fn a_save_in_the_middle_of_a_composition_keeps_the_composition() {
+    let mut h = harness(Session::with_new());
+    let id = crate::status::notes_id(h.state().session.active().unwrap());
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.run_steps(2);
+    let notes = |h: &egui_kittest::Harness<'static, SlideApp>| h.state().session.active().unwrap().doc.slides[0].notes_text();
+    h.event(preedit("노"));
+    h.run_steps(1);
+    h.state_mut().settle_typed_text();
+    assert_eq!(notes(&h), "노");
+    let doc = h.state_mut().session.active_mut().unwrap();
+    doc.saved_doc = doc.doc.clone();
+    h.run_steps(2);
+    h.event(preedit("노트"));
+    h.run_steps(1);
+    h.event(Event::Ime(ImeEvent::Commit("노트".into())));
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(notes(&h), "노트");
+    assert!(h.state().session.active().unwrap().is_dirty());
+}
+
 /// Does some font on this machine (embedded or installed) draw every letter of `s`? Machines
 /// without a Korean or Chinese font (a bare Linux runner) can't draw it in the interface either.
 fn system_has(s: &str) -> bool {

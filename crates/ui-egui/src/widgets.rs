@@ -586,15 +586,18 @@ pub fn gallery(
 pub fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32) -> Option<f64> {
     let t = Tokens::get(ui.ctx());
     let key = ui.scope_id().with(id);
-    let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| fmt_num(value, suffix));
+    // What is typed belongs to the value it was typed over: of another shape, or after an undo, it is dropped.
+    let over = fmt_num(value, suffix);
+    let typed = ui.data_mut(|d| d.get_temp::<(String, String)>(key)).filter(|(was, _)| *was == over);
+    let mut text = typed.map_or_else(|| over.clone(), |(_, text)| text);
     let mut out = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).font(theme::font(12.0))).accessible_name(format!("{label} value"));
         if r.has_focus() {
-            ui.data_mut(|d| d.insert_temp(key, text.clone()));
+            ui.data_mut(|d| d.insert_temp(key, (over, text.clone())));
         } else {
-            ui.data_mut(|d| d.remove::<String>(key));
+            ui.data_mut(|d| d.remove::<(String, String)>(key));
         }
         if r.lost_focus() {
             let num: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
@@ -873,5 +876,37 @@ mod tests {
         assert!(harness.query_by_label("Eyedropper").is_none(), "the menu closes again");
         harness.run();
         assert_eq!(picked.borrow().iter().count(), 1, "the colour is handed back once");
+    }
+
+    /// Another shape is selected, or an undo changes the size, while a number is typed: it is not the new one's.
+    #[test]
+    fn a_number_typed_over_another_value_is_dropped() {
+        let state = (10.0, None);
+        let mut h = egui_kittest::Harness::new_ui_state(
+            |ui, (value, given): &mut (f64, Option<f64>)| {
+                if let Some(v) = spinner(ui, "width", "Width", *value, 1.0, "", 60.0) {
+                    given.get_or_insert(v);
+                }
+            },
+            state,
+        );
+        let mut typed = |value: Option<f64>| {
+            h.state_mut().1 = None;
+            h.get_by_role(egui::accesskit::Role::TextInput).focus();
+            h.run_steps(6);
+            h.key_press(egui::Key::End);
+            h.run_steps(6);
+            h.event(egui::Event::Text("42".into()));
+            h.run_steps(6);
+            if let Some(value) = value {
+                h.state_mut().0 = value;
+                h.run_steps(2);
+            }
+            h.key_press(egui::Key::Enter);
+            h.run_steps(6);
+            h.state().1
+        };
+        assert_eq!(typed(None), Some(1042.0));
+        assert_eq!(typed(Some(20.0)), Some(20.0));
     }
 }
