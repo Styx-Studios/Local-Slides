@@ -2123,3 +2123,16 @@ app	Exit	Salir
 	The provider answered with an error.	El proveedor respondió con un error.
 	Details	Detalles
 	No AI connection yet. Open AI > Connections and add one.	Aún no hay conexión de IA. Abre IA > Conexiones y añade una.
+	{app} could not start	{app} no se abrió
+	{app} did not open: none of the graphics drivers of this computer could draw its window.	{app} no se abrió: ningún controlador gráfico de este equipo pudo dibujar la ventana.
+	{app} did not open: the chosen graphics could not draw its window.	{app} no se abrió: los gráficos elegidos no pudieron dibujar la ventana.
+	What was tried:	Lo que se intentó:
+	Updating the video driver, from the maker of the graphics card or through Windows Update, usually solves this.	Actualizar el controlador de vídeo, desde el fabricante de la tarjeta gráfica o con Windows Update, suele resolverlo.
+	Updating the system usually solves this: the video driver comes with it.	Actualizar el sistema suele resolverlo: el controlador de vídeo viene incluido.
+	To choose the graphics by hand, set the environment variable WGPU_BACKEND to one of {backends} and open {app} again.	Para elegir los gráficos a mano, asigne a la variable de entorno WGPU_BACKEND uno de estos valores: {backends}. Después abra {app} de nuevo.
+	The environment variable WGPU_BACKEND chose these graphics, so nothing else was tried. Remove it and open {app} again.	La variable de entorno WGPU_BACKEND eligió estos gráficos, así que no se intentó nada más. Quítela y abra {app} de nuevo.
+	The details are in this file:	Los detalles están en este archivo:
+	Recovered 1 unsaved presentation from the last session	1 presentación sin guardar recuperada de la última sesión
+	Recovered {n} unsaved presentations from the last session	{n} presentaciones sin guardar recuperadas de la última sesión
+	Presentations Not Opened	Presentaciones no abiertas
+	Copies of presentations with unsaved changes could not be opened, and are still on this computer. To stop this message, delete the file of each one:	Las copias de presentaciones con cambios sin guardar no se pudieron abrir y siguen en este equipo. Para que este mensaje no vuelva a aparecer, elimine el archivo de cada una:

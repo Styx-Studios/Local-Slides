@@ -26,6 +26,10 @@ serde_json = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
 craft-update = { workspace = true }
+# How the window opens, and what is said when it doesn't.
+craft-platform = { path = "../../libs/craft-libs/crates/platform/", features = ["eframe"] }
+# The name of an option the command line doesn't have, without what is stuck to it (`args.rs`).
+craft-mcp = { workspace = true }
 craft-desktop-theme = { workspace = true }
 rfd = { workspace = true }
 arboard = { workspace = true, features = ["image-data"] }

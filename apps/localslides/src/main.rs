@@ -1,13 +1,13 @@
 //! Local Slides desktop app.
 //!
-//! Usage: `localslides [--control <port>] [--control-token <token>] [--sample] [--show] [files…]`
+//! Usage: `localslides [--control <port>] [--control-token <token>] [--sample] [--show] [--] [files…]`;
+//! `--help` prints `USAGE`.
 //! A PowerPoint Show (`.ppsx`) given last starts its slide show, as a double-click does in PowerPoint.
-//! `localslides --help` prints the flags and exits. `localslides --version` prints the version and exits.
 //!
 //! `--control <port>` (or `LOCALSLIDES_CONTROL_PORT`) starts a localhost JSON-lines control server:
 //! `{"id":1,"method":"ui.inspect","params":{}}` → `{"id":1,"ok":true,"result":…}`. Each connection
 //! authenticates first with the run's token: one the user chose (`--control-token` or
-//! `LOCALSLIDES_CONTROL_TOKEN`), else a random one written to a file only the user can read (see
+//! `LOCALSLIDES_CONTROL_TOKEN`), else a random one written to a file in the user's own folder (see
 //! `control_server`). See `localslides_ui_egui::control` for the methods.
 //!
 //! `log` records go to standard error and `<settings dir>/logs/localslides.log` (`RUST_LOG` sets the
@@ -18,40 +18,87 @@
 
 #[cfg(target_os = "macos")]
 mod apple_events;
+mod args;
 mod audio;
 mod control_server;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
-#[cfg(any(target_os = "windows", test))]
-mod graphics;
 mod logging;
 mod pasteboard;
+mod recovery;
+#[cfg(test)]
+mod test_temp;
 
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use craft_platform::graphics::{FailureText, Launch, OpenGlProbe};
 use localslides_engine::Session;
+use localslides_ui_egui::i18n;
+use localslides_ui_egui::settings::{self, Store};
 use localslides_ui_egui::{Services, SlideApp};
 
-struct App(
-    SlideApp,
+use recovery::Recovery;
+
+struct App {
+    app: SlideApp,
+    /// `None` with `LOCALSLIDES_NO_PREFS`.
+    settings: Option<Store>,
+    /// `None` with `LOCALSLIDES_NO_RECOVERY`.
+    recovery: Option<Recovery>,
     /// Files opened from Finder and quit requests (see `apple_events`).
     #[cfg(target_os = "macos")]
-    fmv_macos_events::Inbox,
-);
+    inbox: fmv_macos_events::Inbox,
+}
+
+impl App {
+    fn save_settings(&mut self, wait: std::time::Duration) {
+        if let Some(settings) = &mut self.settings {
+            settings.save(&self.app.ui, &self.app.session.prefs, wait);
+        }
+    }
+}
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
-        apple_events::poll(&self.1, &mut self.0, ctx);
-        self.0.logic(ctx);
+        apple_events::poll(&self.inbox, &mut self.app, ctx);
+        self.app.logic(ctx);
+        if let Some(settings) = &mut self.settings {
+            settings.tick(&self.app.ui, &self.app.session.prefs, ctx, Instant::now());
+        }
     }
     /// Forward native raw input to the wrapped application once per pass.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.0.raw_input_hook(ctx, raw);
+        self.app.raw_input_hook(ctx, raw);
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.0.ui(ui);
+        if self.recovery.as_mut().is_some_and(|recovery| recovery.tick(&mut self.app)) {
+            ui.ctx().request_repaint();
+        }
+        self.app.ui(ui);
+    }
+    /// The user signs out or the system shuts down (Windows alone says so). Nothing is asked and no file of
+    /// the person's is written: the copies come back at the next start, and `on_exit` does not run.
+    fn on_session_end(&mut self, ending: &eframe::SessionEnding) {
+        // When it is called off the app goes on: the copies are AutoRecover's from then on, and go when the
+        // presentations are saved or closed.
+        if ending.phase == eframe::SessionEndPhase::Cancelled {
+            return;
+        }
+        let deadline = Instant::now() + recovery::WAIT;
+        let copies = self.recovery.as_mut().map(|recovery| recovery.session_ending(&self.app));
+        self.save_settings(settings::LOCK_WAIT_AT_SESSION_END);
+        if let Some(copies) = copies {
+            Recovery::wait(copies, deadline);
+        }
     }
     fn on_exit(&mut self) {
-        save_prefs(&self.0);
+        self.save_settings(settings::LOCK_WAIT);
+        if let Some(recovery) = &mut self.recovery {
+            recovery.close(&self.app);
+        }
         // macOS (#279): end the process here, before eframe tears the window down. AccessKit's
         // macOS adapter subclasses the window's content view and restores its class on teardown;
         // AppKit's Touch Bar support observes that view (KVO), so in the next display cycle
@@ -61,13 +108,13 @@ impl eframe::App for App {
         // nothing after it is needed: the preferences are saved and the log file is unbuffered.
         // `on_exit` only runs once the app exists, never on a failed start. Same as GridCraft #117.
         #[cfg(target_os = "macos")]
-        self.0.cleanup_print_previews();
+        self.app.cleanup_print_previews();
         #[cfg(target_os = "macos")]
         std::process::exit(0);
     }
 }
 
-/// The per-user settings directory: `ui.json`, `prefs.json` and `logs/` live here.
+/// The per-user settings directory: `ui.json`, `prefs.json` (see `settings::Store`) and `logs/` live here.
 fn config_dir() -> Option<std::path::PathBuf> {
     if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library/Application Support/LocalSlides"))
@@ -81,27 +128,11 @@ fn config_dir() -> Option<std::path::PathBuf> {
     }
 }
 
-fn load_prefs(app: &mut SlideApp) {
+fn load_settings(app: &mut SlideApp) -> Option<Store> {
     if std::env::var_os("LOCALSLIDES_NO_PREFS").is_some() {
-        return;
+        return None;
     }
-    let Some(dir) = config_dir() else { return };
-    let (ui, prefs) = localslides_ui_egui::settings::load(&dir);
-    if let Some(ui) = ui {
-        app.ui = ui;
-    }
-    if let Some(prefs) = prefs {
-        app.session.prefs = prefs;
-    }
-}
-
-fn save_prefs(app: &SlideApp) {
-    if std::env::var_os("LOCALSLIDES_NO_PREFS").is_some() {
-        return;
-    }
-    if let Some(dir) = config_dir() {
-        localslides_ui_egui::settings::save(&dir, &app.ui, &app.session.prefs);
-    }
+    Some(Store::load(&config_dir()?, &mut app.ui, &mut app.session.prefs))
 }
 
 fn services() -> Services {
@@ -141,47 +172,37 @@ fn services() -> Services {
 const APP_ID: &str = "com.local.localslides";
 
 const USAGE: &str = "\
-Usage: localslides [--control PORT] [--control-token TOKEN] [--sample] [--show] [FILE...]
+Usage: localslides [--control PORT] [--control-token TOKEN] [--sample] [--show] [--] [FILE...]
 
-  --control PORT         JSON control server on 127.0.0.1:PORT (also LOCALSLIDES_CONTROL_PORT)
+  --control PORT         JSON control server on 127.0.0.1:PORT, from 1 to 65535 (also
+                         LOCALSLIDES_CONTROL_PORT)
   --control-token TOKEN  the token its clients must send first, at least 16 characters (also
                          LOCALSLIDES_CONTROL_TOKEN, which, unlike arguments, isn't shown in
                          process lists); without one the app makes one and writes it to a
-                         file only you can read
+                         file in your user folder
   --sample               open the sample presentation
   --show                 start the slide show
   --help, -h             print this help and exit
   --version, -V          print the version and exit
+  --                     everything after it is a file, a name that begins with - too
 
 A PowerPoint Show (.ppsx) given last starts its slide show.
 ";
 
-enum Startup {
-    Help,
-    Version,
-    Run { control_port: Option<u16>, control_token: Option<String>, files: Vec<String>, sample: bool, show: bool },
+/// Prints `text` and ends well. Unlike `print!`, a closed standard output can't panic.
+fn print_and_exit(text: &str) -> ExitCode {
+    match std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes()) {
+        Ok(()) => ExitCode::SUCCESS,
+        // Whoever read it has gone: `localslides --help | head -1`.
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }
 
-/// `--help` and `--version` leave before the window and the log file.
-fn startup(mut control_port: Option<u16>, mut control_token: Option<String>, args: impl IntoIterator<Item = String>) -> Startup {
-    let mut files = Vec::new();
-    let mut sample = false;
-    let mut show = false;
-    let mut args = args.into_iter();
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--control" => control_port = args.next().and_then(|p| p.parse().ok()),
-            "--control-token" => control_token = args.next(),
-            "--sample" => sample = true,
-            "--show" => show = true,
-            "--version" | "-V" => return Startup::Version,
-            "--help" | "-h" => return Startup::Help,
-            // The process serial number older macOS adds when Finder launches the app.
-            a if a.starts_with("-psn_") => {}
-            _ => files.push(a),
-        }
-    }
-    Startup::Run { control_port, control_token, files, sample, show }
+/// Says on standard error why the app ends here. The exit code tells it when nobody reads that.
+fn fail(why: &str, code: u8) -> ExitCode {
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("localslides: {why}\n"));
+    ExitCode::from(code)
 }
 
 fn app_icon() -> Option<egui::IconData> {
@@ -189,37 +210,104 @@ fn app_icon() -> Option<egui::IconData> {
     eframe::icon_data::from_png_bytes(png).map_err(|e| log::warn!("app icon: {e}")).ok()
 }
 
-/// Install logging, parse startup arguments and environment, launch the native app, and
-/// propagate an eframe startup failure.
-fn main() -> eframe::Result {
-    // First, so every start-up record (and the engine's panic hook, installed with the first
-    // Session) is captured; see `logging`.
-    let logger = logging::install();
-    if let Some(done) = craft_update::self_update::finish(&localslides_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
-        if let Err(e) = done {
-            eprintln!("Local Slides update helper failed: {e}");
-            std::process::exit(1);
-        }
-        return Ok(());
+/// How the window opens (`craft_platform::graphics`): on Windows DirectX 12 with shaders compiled by FXC,
+/// which needs no DLL of ours; never Vulkan; OpenGL only where DirectX 12 has no usable GPU and its driver
+/// loads in a copy of the app (creating it can crash inside a video driver); and a second start when the
+/// first finds no graphics. `WGPU_BACKEND` and `WGPU_DX12_COMPILER` win over all of it.
+///
+/// When nothing opens, a message says so in `language` (the preference), unless a program drives the app
+/// (`automated`). The record of the start goes to `graphics.log` in `logs`.
+fn graphics(opengl: OpenGlProbe, automated: bool, logs: Option<&Path>, language: &str) -> Launch {
+    i18n::apply(language);
+    let text = FailureText::default().translated(|source| i18n::tr(source).to_owned());
+    Launch::new("Local Slides").probe_opengl(opengl).automated(automated).record_in(logs.map(|dir| dir.join("graphics.log"))).failure_text(text)
+}
+
+/// Opens a file whose name isn't valid Unicode. The engine keeps paths as text, so the presentation has
+/// the file's name but no file: Save asks where to put it.
+fn open_non_unicode(app: &mut SlideApp, path: &Path) -> Result<(), String> {
+    let found = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    // Not a pipe or a device, whose read may never end.
+    if !found.is_file() {
+        return Err("only regular files can be opened".into());
     }
-    let env_port = std::env::var("LOCALSLIDES_CONTROL_PORT").ok().and_then(|p| p.parse().ok());
-    let env_token = std::env::var("LOCALSLIDES_CONTROL_TOKEN").ok();
-    let (control_port, control_token, files, sample, show) = match startup(env_port, env_token, std::env::args().skip(1)) {
-        Startup::Help => {
-            print!("{USAGE}");
-            return Ok(());
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let data = localslides_engine::cmd::base64_encode(&bytes);
+    app.run("file.openBytes", serde_json::json!({"name": name, "data": data})).map(drop)
+}
+
+/// The app with its preferences, what a previous run left unsaved and what it was asked to open. Made before
+/// there is a window: a start that finds no graphics leaves it for the next one.
+fn create(request: &args::Request) -> (SlideApp, Option<Store>, Option<Recovery>) {
+    let mut app = SlideApp::new(Session::new(), services());
+    app.use_system();
+    let settings = load_settings(&mut app);
+    app.enable_update_checks();
+    // AutoRecover: reopen what a previous run left unsaved, then keep it current.
+    let dir = if std::env::var_os("LOCALSLIDES_NO_RECOVERY").is_none() { localslides_engine::recovery::default_dir() } else { None };
+    let recovery = dir.map(|dir| {
+        let mut recovery = Recovery::new(dir, &mut app);
+        recovery.reopen(&mut app);
+        recovery
+    });
+    app.integrated_titlebar = cfg!(target_os = "macos");
+    if request.sample
+        && let Err(e) = localslides_engine::sample::open_sample(&mut app.session)
+    {
+        log::error!("sample: {e}");
+    }
+    for file in &request.other_files {
+        if let Err(e) = open_non_unicode(&mut app, file) {
+            log::error!("{}: {e}", file.display());
         }
-        Startup::Version => {
-            println!("localslides {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
-        Startup::Run { control_port, control_token, files, sample, show } => (control_port, control_token, files, sample, show),
+    }
+    // A .ppsx opened last starts its slide show (#862).
+    for (f, e) in app.open_from_system(&request.files) {
+        log::error!("{f}: {e}");
+    }
+    if request.show {
+        app.start_show(0, false);
+    }
+    (app, settings, recovery)
+}
+
+fn main() -> ExitCode {
+    // First of all. Windows: `Launch` may start a copy of this program just to see whether the OpenGL
+    // driver loads; in that copy this ends the process. Whatever came before would run in the copy
+    // too: the update helper's arguments, the log.
+    let opengl = craft_platform::graphics::answer_opengl_probe();
+
+    // The restart helper a self-update spawns: it finishes the swap and relaunches, then exits.
+    if let Some(done) = craft_update::self_update::finish(&localslides_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
+        return done.map_or_else(|e| fail(&format!("the update helper failed: {e}"), 1), |_| ExitCode::SUCCESS);
+    }
+    // Before anything with an effect: what only prints, and a command line with something wrong in it,
+    // leave no folder, file or window behind.
+    let mut request = match args::read(std::env::args_os().skip(1)) {
+        args::Asked::Open(request) => request,
+        args::Asked::Version => return print_and_exit(&format!("localslides {}\n", env!("CARGO_PKG_VERSION"))),
+        args::Asked::Help => return print_and_exit(USAGE),
+        args::Asked::Refused(why) => return fail(&why, 2),
     };
+    // So every start-up record (and the engine's panic hook, installed with the first Session) is
+    // captured (`logging`): kept until the file opens.
+    let logger = logging::install();
+    if request.control_port.is_none()
+        && let Ok(port) = std::env::var("LOCALSLIDES_CONTROL_PORT")
+    {
+        request.control_port = port.trim().parse::<std::num::NonZeroU16>().ok().map(std::num::NonZeroU16::get);
+        if request.control_port.is_none() {
+            log::warn!("LOCALSLIDES_CONTROL_PORT is not a port number from 1 to 65535: no control channel");
+        }
+    }
+    let control_port = request.control_port;
+    let control_token = request.control_token.take().or_else(|| std::env::var("LOCALSLIDES_CONTROL_TOKEN").ok());
     log::info!("Local Slides {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
-    // The log file lives under the settings directory; opened after the arguments, so `--help` and
-    // `--version` leave no file behind. Records logged until now are written to it first.
+    // The log file lives under the settings directory. Records logged until now are written to it first.
+    let logs = config_dir().map(|d| d.join(logging::LOG_DIR));
     if let Some(logger) = logger {
-        match config_dir().map(|d| logger.attach_dir(&d.join(logging::LOG_DIR))) {
+        match logs.as_deref().map(|dir| logger.attach_dir(dir)) {
             Some(Ok(path)) => log::info!("log file {}", path.display()),
             Some(Err(e)) => log::warn!("no log file: {e}"),
             None => {
@@ -228,95 +316,69 @@ fn main() -> eframe::Result {
             }
         }
     }
-    let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Local Slides")
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([900.0, 560.0])
-            .with_drag_and_drop(true)
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false),
-        ..Default::default()
-    };
-    options.viewport = options.viewport.with_app_id(APP_ID);
+    let (mut app, settings, recovery) = create(&request);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Local Slides")
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([900.0, 560.0])
+        .with_app_id(APP_ID)
+        .with_drag_and_drop(true)
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false);
     if let Some(icon) = app_icon() {
-        options.viewport = options.viewport.with_icon(icon);
+        viewport = viewport.with_icon(icon);
     }
+    // New windows start from the root's builder (icon, app id, frame preference); their title and
+    // place are the app's.
+    app.set_window_builder(viewport.clone());
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     #[cfg(all(unix, not(target_os = "macos")))]
-    let x11 = match display::choose_from_env() {
-        display::Choice::X11 => true,
-        display::Choice::Default => false,
+    let mut options = options;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    match display::choose_from_env() {
+        display::Choice::X11 => {
+            options.event_loop_builder = Some(Box::new(|b| {
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                b.with_x11();
+            }));
+        }
+        display::Choice::Default => {}
         display::Choice::None => {
             // winit's own error says little to someone who started Local Slides from a console.
             log::error!("no display: DISPLAY and WAYLAND_DISPLAY are not set");
-            eprintln!("Local Slides needs a graphical session: neither DISPLAY nor WAYLAND_DISPLAY is set.");
-            false
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr(),
+                b"Local Slides needs a graphical session: neither DISPLAY nor WAYLAND_DISPLAY is set.\n",
+            );
         }
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if x11 {
-        options.event_loop_builder = Some(Box::new(|b| {
-            use winit::platform::x11::EventLoopBuilderExtX11;
-            b.with_x11();
-        }));
     }
-    // Before eframe creates the wgpu instance: default Windows to DirectX 12 with FXC (see graphics.rs).
-    #[cfg(target_os = "windows")]
-    graphics::configure(&mut options, eframe::wgpu::Backends::from_env(), eframe::wgpu::Dx12Compiler::from_env());
     // Registered before the event loop starts, so it catches the Finder event that launched us as
     // well as later ones. Lives until the event loop returns; the app creator only borrows it.
     #[cfg(target_os = "macos")]
     let apple_events = apple_events::AppleEvents::install();
     #[cfg(target_os = "macos")]
     let apple_events = &apple_events;
-    // New windows start from the root's builder (icon, app id, frame preference); their title and
-    // place are the app's.
-    let window_builder = options.viewport.clone();
-    eframe::run_native(
-        "Local Slides",
+    let launch = graphics(opengl, control_port.is_some(), logs.as_deref(), &app.ui.language);
+    launch.run_to_exit_code(
         options,
         Box::new(move |cc| {
             localslides_ui_egui::install_ime_pass_hooks(&cc.egui_ctx);
             // Linux: the desktop's light/dark choice, which winit does not report.
             craft_desktop_theme::follow(&cc.egui_ctx);
-            let mut app = SlideApp::new(Session::new(), services());
-            // The user's AI connection: read here, at the app's start, so an app built in a test never does.
-            app.ai.load();
-            app.set_window_builder(window_builder);
-            load_prefs(&mut app);
-            app.enable_update_checks();
-            // AutoRecover: reopen what a previous run left unsaved, then keep it current.
-            if std::env::var_os("LOCALSLIDES_NO_RECOVERY").is_none() {
-                app.session.recovery_dir = localslides_engine::recovery::default_dir();
-                if let Ok(v) = app.session.execute("file.recovery.open", &serde_json::json!({}))
-                    && let Some(n) = v.get("opened").and_then(|o| o.as_array()).map(Vec::len).filter(|n| *n > 0)
-                {
-                    app.set_status(format!("Recovered {n} unsaved presentation{} from the last session", if n == 1 { "" } else { "s" }));
-                }
-            }
-            app.integrated_titlebar = cfg!(target_os = "macos");
             if let Some(port) = control_port {
-                match control_server::start(port, control_token.clone(), cc.egui_ctx.clone()) {
+                match control_server::start(port, control_token, cc.egui_ctx.clone()) {
                     Ok(rx) => app = app.with_control(rx),
                     Err(e) => log::error!("control channel on port {port}: {e}"),
                 }
             }
-            if sample && let Err(e) = localslides_engine::sample::open_sample(&mut app.session) {
-                log::error!("sample: {e}");
-            }
-            // A .ppsx opened last starts its slide show (#862).
-            for (f, e) in app.open_from_system(&files) {
-                log::error!("{f}: {e}");
-            }
-            if show {
-                app.start_show(0, false);
-            }
-            Ok(Box::new(App(
+            Ok(Box::new(App {
                 app,
+                settings,
+                recovery,
                 #[cfg(target_os = "macos")]
-                apple_events.connect(&cc.egui_ctx),
-            )))
+                inbox: apple_events.connect(&cc.egui_ctx),
+            }))
         }),
     )
 }
@@ -325,16 +387,47 @@ fn main() -> eframe::Result {
 mod tests {
     use super::*;
 
+    /// The app without settings or copies.
+    fn desktop(app: SlideApp) -> App {
+        App {
+            app,
+            settings: None,
+            recovery: None,
+            #[cfg(target_os = "macos")]
+            inbox: fmv_macos_events::Inbox::default(),
+        }
+    }
+
+    /// Both phases leave the settings and a copy of what is unsaved, and ask nothing.
+    #[test]
+    fn the_end_of_the_session_leaves_settings_and_copies() {
+        let dir = test_temp::Folder::new("session-end");
+        let mut desktop = desktop(SlideApp::new(Session::with_new(), Services::default()));
+        desktop.settings = Some(Store::load(dir.path(), &mut desktop.app.ui, &mut desktop.app.session.prefs));
+        desktop.recovery = Some(Recovery::new(dir.path().join("Recovery"), &mut desktop.app));
+        desktop.app.run("slide.new", serde_json::json!({"layout": "blank"})).unwrap();
+        desktop.app.ui.ruler = true;
+        let copies = || localslides_engine::recovery::list(&dir.path().join("Recovery")).len();
+        for phase in [eframe::SessionEndPhase::Query, eframe::SessionEndPhase::Ending, eframe::SessionEndPhase::Cancelled] {
+            eframe::App::on_session_end(&mut desktop, &eframe::SessionEnding::new(phase));
+            assert_eq!(copies(), 1, "{phase:?}");
+        }
+        let ui = std::fs::read_to_string(dir.path().join("ui.json")).unwrap();
+        assert!(ui.contains("\"ruler\": true"), "{ui}");
+        assert!(desktop.app.dialog.is_none() && !desktop.app.quit_confirmed);
+        assert!(desktop.app.session.active().is_some_and(|doc| doc.is_dirty() && doc.path.is_none()));
+        // The person closes it after all, without saving.
+        desktop.app.run("file.close", serde_json::json!({"discard": true})).unwrap();
+        eframe::App::on_exit(&mut desktop);
+        assert_eq!(copies(), 0);
+    }
+
     /// #279: on macOS the process ends inside `on_exit`, before eframe would tear the window down.
     /// The check runs in a child (this test binary again), since on macOS it ends the process.
     #[test]
     fn on_exit_ends_the_process_on_macos() {
         if std::env::var_os("LOCALSLIDES_TEST_ON_EXIT").is_some() {
-            let mut app = App(
-                SlideApp::new(Session::new(), Services::default()),
-                #[cfg(target_os = "macos")]
-                fmv_macos_events::Inbox::default(),
-            );
+            let mut app = desktop(SlideApp::new(Session::new(), Services::default()));
             println!("calling on_exit");
             eframe::App::on_exit(&mut app);
             println!("on_exit returned");
@@ -352,44 +445,55 @@ mod tests {
         assert_eq!(stdout.contains("on_exit returned"), !cfg!(target_os = "macos"), "{stdout}");
     }
 
+    /// The copy of the app that tries the OpenGL driver runs `main` down to the probe, and no further.
     #[test]
-    fn help_exits_instead_of_opening_a_file() {
-        assert!(matches!(startup(None, None, ["--help".to_string()]), Startup::Help));
-        assert!(matches!(startup(None, None, ["-h".to_string()]), Startup::Help));
-        assert!(matches!(startup(None, None, ["talk.pptx".to_string(), "--help".to_string()]), Startup::Help));
-        assert!(matches!(startup(None, None, ["--version".to_string()]), Startup::Version));
-        let launch = startup(Some(9), None, ["--sample".to_string(), "--control".to_string(), "4242".to_string(), "talk.pptx".to_string()]);
-        assert!(matches!(launch, Startup::Run { .. }));
-        if let Startup::Run { control_port, control_token, files, sample, show } = launch {
-            assert_eq!(control_port, Some(4242));
-            assert_eq!(control_token, None);
-            assert_eq!(files, ["talk.pptx".to_string()]);
-            assert!(sample);
-            assert!(!show);
+    fn main_answers_the_opengl_probe_before_anything_else() {
+        if let Err(why) = craft_platform::graphics::main_answers_first(include_str!("main.rs")) {
+            panic!("{why}");
         }
     }
 
-    /// `--control-token` wins over `LOCALSLIDES_CONTROL_TOKEN`, and its value is not a file.
+    /// The message that nothing opens is the only one the person gets.
     #[test]
-    fn the_control_token_comes_from_the_flag_or_the_environment() {
-        let args = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        let token = |launch: Startup| match launch {
-            Startup::Run { control_token, files, .. } => (control_token, files),
-            _ => (None, vec!["not a run".to_string()]),
-        };
-        let from_env = startup(None, Some("from-the-environment".into()), args(&["--control", "1"]));
-        assert_eq!(token(from_env), (Some("from-the-environment".to_string()), vec![]));
-        let from_flag = startup(None, Some("from-the-environment".into()), args(&["--control-token", "from-the-flag-0123", "talk.pptx"]));
-        assert_eq!(token(from_flag), (Some("from-the-flag-0123".to_string()), vec!["talk.pptx".to_string()]));
+    fn every_line_of_the_message_that_nothing_opens_is_translated() {
+        for language in i18n::LANGUAGES.into_iter().filter(|language| *language != "en") {
+            i18n::set_language(language);
+            let lines = std::cell::Cell::new(0);
+            let _text = FailureText::default().translated(|source| {
+                lines.set(lines.get() + 1);
+                let line = i18n::tr(source);
+                assert_ne!(line, source, "{language}");
+                for name in ["{app}", "{backends}", "WGPU_BACKEND"] {
+                    assert_eq!(line.contains(name), source.contains(name), "{language}: {name} in {line}");
+                }
+                line.to_owned()
+            });
+            assert_eq!(lines.get(), 9, "{language}");
+        }
+        i18n::set_language("en");
     }
 
+    /// A file whose name isn't Unicode opens with its content and no path to save over; what isn't a file
+    /// is an error.
     #[test]
-    fn finder_process_serial_number_is_not_a_file() {
-        let launch = startup(None, None, ["-psn_0_1234567".to_string(), "talk.pptx".to_string()]);
-        assert!(matches!(launch, Startup::Run { .. }));
-        if let Startup::Run { files, .. } = launch {
-            assert_eq!(files, ["talk.pptx".to_string()]);
-        }
+    fn a_file_with_an_odd_name_opens_without_a_path() {
+        let dir = std::env::temp_dir().join(format!("localslides-odd-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(windows)]
+        let name = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x61, 0xD800, 0x2E, 0x6D, 0x64]);
+        #[cfg(target_os = "linux")]
+        let name = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(b"a\xe9.md".to_vec());
+        // macOS has no such names.
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let name = std::ffi::OsString::from("a.md");
+        let file = dir.join(name);
+        std::fs::write(&file, "# One\n- two\n").unwrap();
+        let mut app = SlideApp::new(Session::new(), Services::default());
+        open_non_unicode(&mut app, &file).unwrap();
+        assert_eq!(app.session.documents().len(), 1);
+        assert!(app.session.documents()[0].path.is_none());
+        assert!(open_non_unicode(&mut app, &dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The `<string>` values of every `<array>` that follows a `<key>{key}</key>` line.
