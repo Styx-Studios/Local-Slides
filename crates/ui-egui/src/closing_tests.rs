@@ -128,7 +128,7 @@ fn an_update_waits_for_what_a_close_would_lose() {
         }),
         ("a reply to a comment", |app| {
             with_a_comment(app);
-            app.replies.insert((app.session.active().unwrap().uid, 0, 0), "Typed".into());
+            app.replies.insert(crate::panels::reply_key(app.session.active().unwrap(), 0, 0).unwrap(), "Typed".into());
         }),
         ("a file being read", |app| app.opening = Some(crate::opening::Opening::for_test("big.pptx"))),
         ("the connections of the assistant", |app| app.ai.settings_open = true),
@@ -255,11 +255,12 @@ fn what_cannot_be_seen_does_not_hold_an_update() {
     let mut app = app();
     with_a_comment(&mut app);
     let uid = app.session.active().unwrap().uid;
-    app.replies.insert((uid, 0, 7), "Typed".into());
+    let there = crate::panels::reply_key(app.session.active().unwrap(), 0, 0).unwrap();
+    app.replies.insert((uid, there.1, there.2.clone(), 7), "Typed".into());
     app.selpane.renaming = Some((1, "Typed".into()));
     app.sorter.renaming = Some((uid, 0, "Typed".into()));
     assert!(can_close(&mut app));
-    app.replies.insert((uid, 0, 0), "Typed".into());
+    app.replies.insert(there, "Typed".into());
     assert!(!can_close(&mut app));
     app.ui.pane = None;
     assert!(can_close(&mut app));
@@ -405,11 +406,7 @@ fn what_is_being_typed_waits_behind_the_update_card() {
             },
             |app| app.session.active().unwrap().doc.slides[0].shapes[0].text.as_ref().map(|t| t.text()),
         ),
-        (
-            "notes",
-            |h| field(h, crate::status::notes_id(h.state().session.active().unwrap().uid)),
-            |app| app.notes_buf.2.edited.then(|| app.notes_buf.2.text.clone()),
-        ),
+        ("notes", |h| field(h, crate::status::notes_id(h.state().session.active().unwrap())), |app| app.held_text()),
         (
             "the name of a shape",
             |h| {
@@ -471,6 +468,28 @@ fn what_is_being_typed_waits_behind_the_update_card() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The comment before it is deleted while a reply is typed: it stays in the card of its own comment.
+#[test]
+fn a_reply_stays_with_its_comment() {
+    let mut app = app();
+    with_a_comment(&mut app);
+    for comment in ["Second", "Third"] {
+        run(&mut app, "comment.add", json!({"text": comment}));
+    }
+    let mut h = harness(app);
+    h.run_steps(3);
+    h.get_all_by(|node| node.placeholder().is_some_and(|hint| hint.contains("Reply"))).nth(1).unwrap().focus();
+    h.run_steps(2);
+    press(&mut h, text("Typed"));
+    run(h.state_mut(), "comment.delete", json!({"index": 0}));
+    h.run_steps(3);
+    press(&mut h, key(egui::Key::Enter));
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let replies: Vec<_> =
+        doc.slides[0].comments.iter().map(|c| (c.text.as_str(), c.replies.iter().map(|r| r.text.as_str()).collect::<Vec<_>>())).collect();
+    assert_eq!(replies, [("Second", vec!["Typed"]), ("Third", vec![])]);
 }
 
 /// Enter on a modal is the modal's: the dialog behind is not confirmed with it. The card keeps the keys to

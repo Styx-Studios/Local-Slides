@@ -506,7 +506,8 @@ pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&m
     edit_shapes(s, &with_param(p, "ids", Value::from(free)), cmd, f)
 }
 
-pub(crate) fn current_shapes<'a>(doc: &'a localslides_model::Presentation, sel: &crate::Selection) -> Option<&'a Vec<localslides_model::Shape>> {
+/// The shapes that `sel` has in view.
+pub fn current_shapes<'a>(doc: &'a localslides_model::Presentation, sel: &crate::Selection) -> Option<&'a Vec<localslides_model::Shape>> {
     match sel.target {
         crate::Target::Slides => doc.slides.get(sel.slide).map(|s| &s.shapes),
         crate::Target::Master { master } => doc.masters.get(master).map(|m| &m.shapes),

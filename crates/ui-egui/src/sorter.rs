@@ -21,6 +21,8 @@ pub struct State {
     /// Inline rename: (document uid, section index, text typed so far).
     pub renaming: Option<(u64, usize, String)>,
     rename_started: bool,
+    /// The names of the sections as the rename began: a section has no id.
+    rename_among: Vec<String>,
     /// Whole-section drag: (section index, insertion slot among the bars).
     pub drag: Option<(usize, usize)>,
 }
@@ -270,9 +272,14 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         return;
     };
     let uid = st.uid;
-    if app.sorter.renaming.as_ref().is_some_and(|(u, i, _)| *u != uid || *i >= st.doc.sections.len()) {
+    let names: Vec<String> = st.doc.sections.iter().map(|section| section.name.clone()).collect();
+    let moved = app.sorter.rename_started && app.sorter.rename_among != names;
+    if app.sorter.renaming.as_ref().is_some_and(|(u, i, _)| *u != uid || *i >= names.len() || moved) {
         app.sorter.renaming = None;
         app.sorter.rename_started = false;
+    }
+    if !app.sorter.rename_started {
+        app.sorter.rename_among = names;
     }
     let doc = st.doc.clone();
     let cur = st.selection.slide;
@@ -366,7 +373,7 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     ui.painter().rect_filled(avail, CornerRadius::ZERO, t.canvas);
     let Some(st) = app.session.active() else { return };
     let doc = st.doc.clone();
-    let idx = st.selection.slide;
+    let (idx, uid, edit_id) = (st.selection.slide, st.uid, notes_page_id(st));
     let page_h = avail.height() - 40.0;
     let page_w = page_h * 8.5 / 11.0;
     let page = Rect::from_center_size(avail.center(), vec2(page_w, page_h));
@@ -399,23 +406,9 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     ui.painter().rect_stroke(srect, CornerRadius::ZERO, Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Outside);
     let notes_rect = to_screen((notes_box.x0, notes_box.y0, notes_box.x1, notes_box.y1));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(notes_rect));
-    // A draft belongs to this document and to the notes it started from (#413): another document,
-    // a reorder or an undo that changes them drops it.
-    let (uid, place) = (st.uid, Place::in_view(st));
-    let id = egui::Id::unique(("notespage", ui.ctx().viewport_id(), uid, idx));
-    let edit_id = notes_page_id(uid, idx);
-    let focused = widgets::typing_in(child.ctx(), edit_id);
-    let notes_of = |app: &SlideApp| app.session.active().and_then(|st| st.doc.slides.get(idx)).map(|s| s.notes.clone()).unwrap_or_default();
-    let notes = notes_of(app);
-    let stored: Option<(localslides_model::text::TextBody, crate::notes::Draft)> = child.data_mut(|d| d.get_temp(id));
-    let mut draft = stored.filter(|(base, _)| *base == notes).map(|(_, d)| d);
-    // Save an edited draft once the field has lost focus, before anything reloads it.
-    if !focused && let Some(d) = draft.as_mut().filter(|d| d.edited) {
-        d.edited = false;
-        let _ = app.run("slide.notes", json!({"body": d.body, "index": idx}));
-    }
-    let notes = notes_of(app);
-    let mut draft = draft.filter(|d| focused || d.body == notes).unwrap_or_else(|| crate::notes::Draft::new(&notes));
+    let slide = doc.slides.get(idx);
+    let saved = || slide.map(|slide| crate::notes::Draft::new(&slide.notes)).unwrap_or_default();
+    let mut draft = app.notes_held(child.ctx(), edit_id).unwrap_or_else(saved);
     let look = crate::notes::Look { size: 14.0, color: Some(Color32::from_gray(30)) };
     let width = notes_rect.width();
     let r = crate::notes::editor(&mut child, &mut draft, &look, |e| {
@@ -423,12 +416,7 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     })
     .response
     .response;
-    let typed = draft.edited.then(|| Typed { uid, place, command: "slide.notes", params: json!({"body": draft.body}) });
-    if app.field_holds(&r, uid, typed) {
-        draft.edited = false;
-    }
-    let base = notes_of(app);
-    child.data_mut(|d| d.insert_temp(id, (base, draft)));
+    app.field_holds(&r, uid, slide.filter(|_| draft.edited).map(|slide| Typed::notes(uid, slide.id, &draft)));
     let nav = (widgets::key_pressed(ui, egui::Key::PageDown), widgets::key_pressed(ui, egui::Key::PageUp));
     if nav.0 {
         let _ = app.run("slide.next", json!({}));
@@ -487,9 +475,9 @@ fn outline_estimate(s: &localslides_model::Slide) -> f32 {
     30.0 + lines as f32 * 19.0
 }
 
-/// The field of the notes in the Notes Page view.
-pub(crate) fn notes_page_id(uid: u64, slide: usize) -> egui::Id {
-    egui::Id::unique(("notespage-edit", uid, slide))
+/// The field of the notes of the slide in view, in the Notes Page view.
+pub(crate) fn notes_page_id(d: &localslides_engine::DocState) -> egui::Id {
+    egui::Id::unique(("notespage-edit", d.uid, d.current_slide().map(|slide| slide.id.0)))
 }
 
 /// The field in the outline for the title of `slide`, or for the text of its shape `shape`. The slides and shapes
@@ -508,7 +496,7 @@ fn outline_slide(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, i: usize, s: &loca
     let title_shape = s.shapes.iter().find(|x| x.ph_type().is_some_and(|k| k.is_title())).map(|x| x.id.0);
     // To the slide it was typed on: a click in another one's text has brought that into view by the time this
     // field knows that it was left.
-    let set = |shape: u32, text: &str| Typed { uid, place: Place::slide(s.id), command: "text.set", params: json!({"id": shape, "text": text}) };
+    let set = |shape: u32, text: &str| Typed::new(uid, Place::slide(s.id), "text.set", json!({"id": shape, "text": text}));
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(format!("{}", i + 1)).color(t.text_dim));
         let (r, _) = ui.allocate_exact_size(vec2(14.0, 10.0), Sense::hover());

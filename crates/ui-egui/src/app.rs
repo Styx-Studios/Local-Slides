@@ -6,7 +6,7 @@ use super::updates_ui;
 use super::{
     AnimPreview, ControlRequest, FileTarget, HashMap, ImeCancelled, ImeComposition, ImeResetPhase, ImeTerminalPending, InputTarget, Mods,
     PendingFile, Perf, Receiver, Session, SlideApp, Target, UI_COMMANDS, UiRequest, Value, backstage, canvas, capture, dialogs, eyedropper, json,
-    media, menus, notes, panes, preview, qat, ribbon, selpane, show, sorter, status, textures, theme, thumbs, toast, uifonts, windows,
+    media, menus, panes, preview, qat, ribbon, selpane, show, sorter, status, textures, theme, thumbs, toast, uifonts, windows,
 };
 
 mod clipboard;
@@ -99,7 +99,6 @@ impl SlideApp {
             quit_confirmed: false,
             closing_progress: crate::closing::Progress::default(),
             replies: HashMap::new(),
-            notes_buf: (0, usize::MAX, notes::Draft::default()),
             held: Vec::new(),
             ui_fonts: uifonts::UiFonts::default(),
             thumb_drag: None,

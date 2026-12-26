@@ -96,7 +96,8 @@ back, and the AI never writes the file itself.
 - The [AI tab](#ai-optional) talks only to the endpoint you configure, and only when you use it.
 - Automation is local. `localslides-cli` and the MCP server run on your machine, and the app's JSON
   control channel exists only if you start the app with `--control <port>` (or set
-  `LOCALSLIDES_CONTROL_PORT`); it listens on `127.0.0.1` only and requires a token. The app makes a
+  `LOCALSLIDES_CONTROL_PORT`; a value that is not a port stops the start, with exit code 2); it
+  listens on `127.0.0.1` only and requires a token. The app makes a
   random one at start and writes it to a file in your own profile (`%USERPROFILE%\.localslides\control-<port>.token`
   on Windows, with the permissions of your user folder; `$XDG_RUNTIME_DIR/localslides/` or
   `~/.cache/localslides/` elsewhere, where only you can read it), or uses the one

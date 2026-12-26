@@ -252,17 +252,16 @@ fn size_tab(app: &mut SlideApp, ui: &mut Ui, sh: &localslides_model::Shape, x: l
     pos(ui, "Vertical", "fy", py, dy, "y");
     ui.add_space(6.0);
     ui.label(egui::RichText::new(tl!("Alt Text")).font(theme::bold(13.0)));
-    let id = ui.scope_id().with(("alt", uid, sh.id.0));
-    let stored: Option<(String, String)> = ui.data_mut(|d| d.get_temp(id));
-    let mut alt = widgets::text_draft(stored, &sh.descr);
-    let edit = egui::TextEdit::multiline(&mut alt).id(alt_text_id(ui.ctx().viewport_id(), uid, sh.id.0)).hint_text(tl!("Alt text"));
+    let id = alt_text_id(ui.ctx().viewport_id(), uid, sh.id.0);
+    let mut alt = app.text_held(ui.ctx(), id).unwrap_or_else(|| sh.descr.clone());
+    let edit = egui::TextEdit::multiline(&mut alt).id(id).hint_text(tl!("Alt text"));
     let r = ui.add(edit.desired_rows(3).desired_width(f32::INFINITY));
+    // The text is of the shape it was typed for, however many are selected by now.
     let typed = app.session.active().filter(|_| alt != sh.descr).map(|d| {
-        let ids: Vec<_> = d.selection.shapes.iter().map(|id| id.0).collect();
-        Typed { uid, place: Place::in_view(d), command: "shape.altText", params: json!({"text": alt, "ids": ids}) }
+        let params = json!({"text": alt, "id": sh.id.0});
+        Typed::new(uid, Place::in_view(d), "shape.altText", params)
     });
     app.field_holds(&r, uid, typed);
-    ui.data_mut(|d| d.insert_temp(id, (sh.descr.clone(), alt)));
 }
 
 /// Render the shape-format pane with fill/line, effects, size/properties, text, and picture tabs.

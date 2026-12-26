@@ -34,7 +34,8 @@ impl SlideApp {
             self.note_recent(path);
             return Ok(json!({"document": self.session.active_index(), "alreadyOpen": true}));
         }
-        if matches!(id, "file.save" | "file.saveAs") {
+        // What leaves the app as a file has the text still in a field.
+        if matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate" | "file.saveBytes" | "file.export") {
             self.settle_typed_text();
         }
         let before = self.session.active().map(|d| d.uid);

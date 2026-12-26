@@ -108,6 +108,22 @@ fn collapse_hides_that_sections_slides_and_expand_brings_them_back() {
     assert!(h.query_by_label("Slide 3").is_some() && h.query_by_label("Slide 4").is_some());
 }
 
+/// A command puts a section before the one being renamed: the name is not the other's that has its number.
+#[test]
+fn a_name_typed_for_a_section_goes_to_no_other() {
+    let mut h = harness(true);
+    let beta = h.get_by_label("Beta").rect().center();
+    double_click(&mut h, beta);
+    h.event(egui::Event::Text("Gamma".into()));
+    h.run_steps(1);
+    assert!(h.state().sorter.renaming.as_ref().is_some_and(|(_, _, name)| name == "Gamma"));
+    h.state_mut().run("section.move", json!({"index": 1, "to": 0})).unwrap();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(section_names(&h), ["Beta", "Alpha"]);
+}
+
 #[test]
 fn double_click_renames_and_switching_documents_drops_the_draft() {
     let mut h = harness(true);

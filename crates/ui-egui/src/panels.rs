@@ -21,6 +21,7 @@ mod thesaurus;
 
 use animation::animation;
 use background::background;
+pub(crate) use comments::{ReplyKey, reply_key};
 use comments::{comments, revisions};
 use designer::designer;
 #[cfg(test)]

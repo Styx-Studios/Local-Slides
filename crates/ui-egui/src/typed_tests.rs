@@ -55,8 +55,8 @@ type Field = fn(ViewportId, &DocState) -> Id;
 
 const FIELDS: [(&str, fn(&mut SlideApp), Field); 6] = [
     ("a title in the outline", |app| app.ui.view = ViewMode::Outline, |v, d| sorter::outline_id(v, d.uid, d.doc.slides[0].id, None)),
-    ("notes", |_| {}, |_, d| status::notes_id(d.uid)),
-    ("the notes page", |app| app.ui.view = ViewMode::NotesPage, |_, d| sorter::notes_page_id(d.uid, 0)),
+    ("notes", |_| {}, |_, d| status::notes_id(d)),
+    ("the notes page", |app| app.ui.view = ViewMode::NotesPage, |_, d| sorter::notes_page_id(d)),
     ("a line of SmartArt", |app| app.ui.pane = Some("smartart".into()), |v, d| panels::smartart_line_id(v, (d.uid, graphic(d)), 1)),
     ("alternative text", show_alt_text, |v, d| panels::alt_text_id(v, d.uid, graphic(d))),
     ("a second line of SmartArt", |app| app.ui.pane = Some("smartart".into()), |v, d| panels::smartart_line_id(v, (d.uid, graphic(d)), 0)),
@@ -252,12 +252,235 @@ fn text_of_a_slide_that_is_gone_goes_nowhere_else() {
     let (ctx, mut app) = windows(&["One"]);
     app.run("slide.new", json!({"layout": "blank"})).unwrap();
     app.run("slide.go", json!({"index": 0})).unwrap();
-    type_in(&ctx, &mut app, 0, |_, d| status::notes_id(d.uid), "Zyx");
+    type_in(&ctx, &mut app, 0, |_, d| status::notes_id(d), "Zyx");
     app.run("slide.delete", json!({"index": 0})).unwrap();
     assert_eq!(copied(&app, &["Zyx"]), [[false]]);
     frame(&ctx, &mut app);
     frame(&ctx, &mut app);
+    app.settle_typed_text();
     assert_eq!(has(&app, &["Zyx"]), [[false]]);
+}
+
+fn undo(ctx: &egui::Context, app: &mut SlideApp) {
+    app.run("edit.undo", json!({})).unwrap();
+    for _ in 0..3 {
+        frame(ctx, app);
+    }
+}
+
+/// The field goes away, the text goes in the presentation, and an undo takes it out: the field that comes back
+/// doesn't have it, nor puts it there again.
+#[test]
+fn text_undone_does_not_come_back_with_its_field() {
+    type Way = (&'static str, fn(&mut SlideApp), fn(&mut SlideApp));
+    fn first_slide(app: &mut SlideApp) {
+        app.run("slide.go", json!({"index": 0})).unwrap();
+        let shape = graphic(app.session.active().unwrap());
+        app.run("selection.select", json!({"id": shape})).unwrap();
+    }
+    let ways: [Way; 3] = [
+        (
+            "the panes closed",
+            |app| {
+                app.ui.pane = None;
+                app.ui.notes = false;
+                app.ui.view = ViewMode::Normal;
+            },
+            |app| {
+                app.ui.notes = true;
+                first_slide(app);
+            },
+        ),
+        ("another slide", |app| drop(app.run("slide.go", json!({"index": 1})).unwrap()), first_slide),
+        (
+            "another shape",
+            |app| {
+                let title = app.session.active().unwrap().doc.slides[0].shapes[0].id.0;
+                app.run("selection.select", json!({"id": title})).unwrap();
+            },
+            first_slide,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, show, field) in FIELDS {
+        for (way, leave, back) in ways {
+            let (ctx, mut app) = windows(&["One"]);
+            app.run("slide.new", json!({"layout": "blank"})).unwrap();
+            first_slide(&mut app);
+            show(&mut app);
+            type_in(&ctx, &mut app, 0, field, "Zyx");
+            leave(&mut app);
+            // Only the notes page keeps its field with another shape selected, and the outline with another slide.
+            ctx.memory_mut(|m| m.surrender_focus(field(viewport(&app, 0), app.session.active().unwrap())));
+            frame(&ctx, &mut app);
+            frame(&ctx, &mut app);
+            app.settle_typed_text();
+            let there = has(&app, &["Zyx"]);
+            undo(&ctx, &mut app);
+            let undone = has(&app, &["Zyx"]);
+            show(&mut app);
+            back(&mut app);
+            for _ in 0..3 {
+                frame(&ctx, &mut app);
+            }
+            app.settle_typed_text();
+            let back = has(&app, &["Zyx"]);
+            if (&there, &undone, &back) != (&vec![vec![true]], &vec![vec![false]], &vec![vec![false]]) {
+                wrong.push(format!("{what}, {way}: there {there:?}, undone {undone:?}, back {back:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An undo takes away what the text is being typed in (the slide, the line, the shape): the text goes with it,
+/// and what has its place now keeps its own.
+#[test]
+fn text_typed_in_something_undone_goes_to_nothing_else() {
+    fn slide(app: &mut SlideApp) {
+        for i in 1..3 {
+            app.run("slide.new", json!({"layout": "title", "title": format!("Title {i}")})).unwrap();
+            app.run("slide.notes", json!({"text": format!("Notes {i}")})).unwrap();
+        }
+        app.run("slide.go", json!({"index": 0})).unwrap();
+        app.run("slide.new", json!({"layout": "title"})).unwrap();
+    }
+    fn line(app: &mut SlideApp) {
+        app.run("smartArt.addNode", json!({"index": 0, "position": "after"})).unwrap();
+    }
+    fn shape(app: &mut SlideApp) {
+        app.run("shape.insert", json!({"preset": "rect", "rect": [80, 120, 400, 100]})).unwrap();
+    }
+    type Made = (&'static str, fn(&mut SlideApp), fn(&mut SlideApp), Field);
+    let made: [Made; 5] = [
+        ("a title", slide, FIELDS[0].1, |v, d| sorter::outline_id(v, d.uid, d.doc.slides[1].id, None)),
+        ("notes", slide, FIELDS[1].1, FIELDS[1].2),
+        ("the notes page", slide, FIELDS[2].1, |_, d| sorter::notes_page_id(d)),
+        ("a line", line, FIELDS[3].1, FIELDS[3].2),
+        ("alternative text", shape, FIELDS[4].1, FIELDS[4].2),
+    ];
+    let mut wrong = Vec::new();
+    for (what, make, show, field) in made {
+        let (ctx, mut app) = windows(&["One"]);
+        let kept = {
+            // What there is without the last thing made.
+            make(&mut app);
+            app.run("edit.undo", json!({})).unwrap();
+            let kept = everything(app.session.active().unwrap());
+            app.run("edit.redo", json!({})).unwrap();
+            kept
+        };
+        if what == "a line" || what == "alternative text" {
+            let shape = graphic(app.session.active().unwrap());
+            app.run("selection.select", json!({"id": shape})).unwrap();
+        } else {
+            app.run("slide.go", json!({"index": 1})).unwrap();
+        }
+        show(&mut app);
+        type_in(&ctx, &mut app, 0, field, "Zyx");
+        assert_eq!(copied(&app, &["Zyx"]), [[true]], "{what}: the test types nowhere");
+        undo(&ctx, &mut app);
+        app.settle_typed_text();
+        let now = everything(app.session.active().unwrap());
+        if now != kept {
+            wrong.push(format!("{what}: typed text there: {}", now.contains("Zyx")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A command puts a line before the one being typed: what is typed is not the text of the line that has its number.
+#[test]
+fn a_line_typed_does_not_go_over_the_one_that_takes_its_number() {
+    let (ctx, mut app) = windows(&["One"]);
+    app.ui.pane = Some("smartart".into());
+    type_in(&ctx, &mut app, 0, FIELDS[3].2, "Zyx");
+    app.run("smartArt.addNode", json!({"index": 0, "position": "before"})).unwrap();
+    for _ in 0..3 {
+        frame(&ctx, &mut app);
+    }
+    app.settle_typed_text();
+    let nodes = localslides_engine::cmd::smartart::selected(app.session.active().unwrap()).unwrap().1.nodes;
+    assert_eq!(nodes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["", "Node", "Next"]);
+}
+
+/// Shift+click adds a shape to the selection while the text of the first is still in its field.
+#[test]
+fn alternative_text_goes_to_no_shape_added_to_the_selection() {
+    let (ctx, mut app) = windows(&["One"]);
+    show_alt_text(&mut app);
+    type_in(&ctx, &mut app, 0, FIELDS[4].2, "Zyx");
+    let title = app.session.active().unwrap().doc.slides[0].shapes[0].id;
+    app.run("selection.select", json!({"id": title.0, "add": true})).unwrap();
+    assert_eq!(app.session.active().unwrap().selection.shapes.len(), 2);
+    frame(&ctx, &mut app);
+    app.settle_typed_text();
+    let d = app.session.active().unwrap();
+    assert_eq!((d.shape(title).unwrap().descr.as_str(), d.doc.slides[0].shapes.last().unwrap().descr.as_str()), ("", "Zyx"));
+}
+
+/// The text is typed over something: when an undo or another program changes that, what is typed goes, as it
+/// would undo the change.
+#[test]
+fn text_typed_over_something_that_changes_is_dropped() {
+    let changes: [(usize, &str, Value); 5] = [
+        (0, "text.set", json!({"text": "Changed"})),
+        (1, "slide.notes", json!({"text": "Changed"})),
+        (2, "slide.notes", json!({"text": "Changed"})),
+        (3, "smartArt.setNodes", json!({"index": 1, "text": "Changed"})),
+        (4, "shape.altText", json!({"text": "Changed"})),
+    ];
+    let mut wrong = Vec::new();
+    for (at, command, mut params) in changes {
+        let (what, show, field) = FIELDS[at];
+        let (ctx, mut app) = windows(&["One"]);
+        show(&mut app);
+        type_in(&ctx, &mut app, 0, field, "Zyx");
+        // Nothing changes: the field keeps it.
+        frame(&ctx, &mut app);
+        assert!(app.held_text().is_some_and(|text| text.contains("Zyx")), "{what}");
+        if at == 0 {
+            params["id"] = json!(app.session.active().unwrap().doc.slides[0].shapes[0].id.0);
+        }
+        app.run(command, params).unwrap();
+        let copy = copied(&app, &["Zyx"]);
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        app.settle_typed_text();
+        if copy != [[false]] || has(&app, &["Zyx", "Changed"]) != [[false, true]] {
+            wrong.push(what);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What leaves the app as a file has the text still in a field, whoever asks: a menu, the print page, a program.
+#[test]
+fn an_export_and_a_print_take_the_text_being_typed() {
+    let file = std::env::temp_dir().join(format!("localslides-typed-export-{}.deckcraft", std::process::id()));
+    type Leave = fn(&mut SlideApp, &std::path::Path);
+    let ways: [(&str, Leave); 5] = [
+        ("export", |app, file| drop(app.run("file.export", json!({"path": file, "format": "deckcraft"})).unwrap())),
+        ("template", |app, file| drop(app.run("file.saveTemplate", json!({"path": file})))),
+        ("bytes", |app, _| drop(app.run("file.saveBytes", json!({"format": "deckcraft"})))),
+        ("print", |app, _| assert!(!app.print_pdf(json!({})))),
+        ("export as", |app, _| assert!(!app.export_as("pptx", json!({})))),
+    ];
+    let mut wrong = Vec::new();
+    for (what, show, field) in FIELDS {
+        for (way, leave) in ways {
+            let (ctx, mut app) = windows(&["One"]);
+            show(&mut app);
+            type_in(&ctx, &mut app, 0, field, "Zyx");
+            leave(&mut app, &file);
+            if !everything(app.session.active().unwrap()).contains("Zyx") {
+                wrong.push(format!("{what}, {way}"));
+            }
+        }
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Ctrl+S in the middle of the typing saves what is typed.

@@ -53,10 +53,8 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
                 }
             }
             // Before any structural edit, so the edit sees the new text.
-            let typed = (node.text != draft).then(|| {
-                let params = json!({"id": gid.0, "index": i, "text": draft});
-                Typed { uid, place, command: "smartArt.setNodes", params }
-            });
+            let set = || Typed::new(uid, place, "smartArt.setNodes", json!({"id": gid.0, "index": i, "text": draft}));
+            let typed = (node.text != draft).then(set);
             app.field_holds(&r, uid, typed);
         });
     }

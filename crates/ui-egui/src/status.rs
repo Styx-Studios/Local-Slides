@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
-use crate::typed::{Place, Typed};
+use crate::typed::Typed;
 use crate::{SlideApp, ViewMode};
 
 /// The status bar: slide counter, proofing language and status message on the left; notes,
@@ -177,10 +177,10 @@ fn notes_lang(s: &localslides_model::Slide) -> Option<String> {
     s.notes.paragraphs.iter().flat_map(|p| &p.runs).find_map(|r| r.props.lang.clone())
 }
 
-/// The field of the notes pane. Each presentation has its own, so that an undo in it never brings the text of
-/// another one.
-pub(crate) fn notes_id(uid: u64) -> egui::Id {
-    egui::Id::unique(("notes_edit", uid))
+/// The field of the notes pane. Each slide has its own, so that an undo in it never brings the text of another
+/// one, nor of another presentation.
+pub(crate) fn notes_id(d: &localslides_engine::DocState) -> egui::Id {
+    egui::Id::unique(("notes_edit", d.uid, d.current_slide().map(|slide| slide.id.0)))
 }
 
 /// The speaker notes editor under the slide.
@@ -190,18 +190,9 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
     if st.selection.target != localslides_engine::Target::Slides {
         return;
     }
-    let (idx, uid, place) = (st.selection.slide, st.uid, Place::in_view(st));
-    // Save an edited draft once the field has lost focus or another slide is shown (before
-    // anything reloads it), to the slide it was written on.
-    let id = notes_id(uid);
-    let focused = crate::widgets::typing_in(ui.ctx(), id);
-    if app.notes_buf.2.edited && (!focused || app.notes_buf.0 != uid || app.notes_buf.1 != idx) {
-        app.notes_buf.2.edited = false;
-        if app.notes_buf.0 == uid {
-            let _ = app.run("slide.notes", json!({"body": app.notes_buf.2.body, "index": app.notes_buf.1}));
-        }
-    }
-    let notes = app.session.active().and_then(|st| st.current_slide()).map(|s| s.notes.clone()).unwrap_or_default();
+    let (idx, uid, id) = (st.selection.slide, st.uid, notes_id(st));
+    let (slide, notes) = st.current_slide().map(|slide| (slide.id, slide.notes.clone())).unzip();
+    let notes = notes.unwrap_or_default();
     egui::Panel::bottom("notes")
         .resizable(true)
         .default_size(app.ui.notes_height)
@@ -212,11 +203,7 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
             let rect = ui.max_rect();
             ui.painter()
                 .line_segment([pos2(rect.min.x - 8.0, rect.min.y - 6.0), pos2(rect.max.x + 8.0, rect.min.y - 6.0)], Stroke::new(1.0, t.separator));
-            // Keep a local draft per slide, following the notes while the field isn't focused.
-            if app.notes_buf.0 != uid || app.notes_buf.1 != idx || (!focused && app.notes_buf.2.body != notes) {
-                app.notes_buf = (uid, idx, crate::notes::Draft::new(&notes));
-            }
-            let mut draft = app.notes_buf.2.clone();
+            let mut draft = app.notes_held(ui.ctx(), id).unwrap_or_else(|| crate::notes::Draft::new(&notes));
             let look = crate::notes::Look { size: 13.0, color: None };
             // Long notes scroll inside the pane instead of spilling over the slide (#221).
             let out = egui::ScrollArea::vertical()
@@ -309,11 +296,7 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
                 draft.edited = false;
                 let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
             }
-            let typed = draft.edited.then(|| Typed { uid, place, command: "slide.notes", params: json!({"body": draft.body}) });
-            if app.field_holds(&r, uid, typed) {
-                draft.edited = false;
-            }
-            app.notes_buf.2 = draft;
+            app.field_holds(&r, uid, slide.filter(|_| draft.edited).map(|slide| Typed::notes(uid, slide, &draft)));
         });
 }
 

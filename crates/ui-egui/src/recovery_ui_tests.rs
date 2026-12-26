@@ -40,10 +40,10 @@ fn everything(doc: &DocState) -> String {
 fn text_still_in_a_field_is_not_lost() {
     type Field = (&'static str, fn(&mut SlideApp) -> Option<egui::Id>);
     let fields: [Field; 6] = [
-        ("the notes pane", |app| Some(crate::status::notes_id(app.session.active().unwrap().uid))),
+        ("the notes pane", |app| Some(crate::status::notes_id(app.session.active().unwrap()))),
         ("the notes page", |app| {
             app.ui.view = ViewMode::NotesPage;
-            Some(crate::sorter::notes_page_id(app.session.active().unwrap().uid, 0))
+            Some(crate::sorter::notes_page_id(app.session.active().unwrap()))
         }),
         ("a title in the outline", |app| {
             app.ui.view = ViewMode::Outline;
@@ -54,7 +54,7 @@ fn text_still_in_a_field_is_not_lost() {
             app.ui.smartart_focus = Some(0);
             None
         }),
-        ("the notes pane of another window", |app| Some(crate::status::notes_id(app.session.active().unwrap().uid))),
+        ("the notes pane of another window", |app| Some(crate::status::notes_id(app.session.active().unwrap()))),
         ("the properties", |app| {
             app.open_backstage(backstage::Page::Info);
             None

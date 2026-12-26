@@ -316,8 +316,8 @@ pub struct SlideApp {
     updates_rt: updates_ui::Runtime,
     /// The background work an update waits for, as last seen (see `closing`).
     closing_progress: closing::Progress,
-    /// Replies typed in the Comments pane and not sent, by presentation, slide and comment.
-    replies: HashMap<(u64, usize, usize), String>,
+    /// Replies typed in the Comments pane and not sent, by comment ([`panels::reply_key`]).
+    replies: HashMap<panels::ReplyKey, String>,
     /// Text for the system clipboard from a Copy or Cut command, handed over on the next frame.
     pending_copy: Option<String>,
     /// Bounded screenshot completion slots for the control channel (egui 0.37 callbacks).
@@ -330,7 +330,6 @@ pub struct SlideApp {
     pub last_recovery: f64,
     /// Quit was confirmed (changes saved or discarded): let the window close.
     pub quit_confirmed: bool,
-    pub(crate) notes_buf: (u64, usize, notes::Draft),
     /// The fields of every window that hold text no presentation has yet.
     held: Vec<typed::Held>,
     /// Faces borrowed from the font database for text the interface fonts can't draw (#101).

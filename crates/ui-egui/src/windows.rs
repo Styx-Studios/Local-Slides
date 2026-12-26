@@ -35,7 +35,7 @@ use craft_window::{Document, Frame, Viewports, WindowEvent, WindowId, WindowList
 use egui::{ViewportCommand, ViewportId};
 use serde_json::{Value, json};
 
-use crate::{AnimPreview, FileTarget, SlideApp, backstage, dialogs, eyedropper, notes, show, thumbs};
+use crate::{AnimPreview, FileTarget, SlideApp, backstage, dialogs, eyedropper, show, thumbs};
 
 /// The application's name: the window title's suffix and what an empty window is called.
 pub(crate) const APP_NAME: &str = "Local Slides";
@@ -68,7 +68,6 @@ pub(crate) struct WindowUi {
     pub(crate) anim_preview: Option<AnimPreview>,
     pub(crate) thumb_drag: Option<thumbs::SlideDrag>,
     pub(crate) slides_focused: bool,
-    pub(crate) notes_buf: (u64, usize, notes::Draft),
     pub(crate) align_to: Option<(Vec<localslides_model::ShapeId>, bool)>,
     /// The canvas geometry this window's last pass laid out, for the control channel's pointer
     /// conversion: each window maps window points with its own.
@@ -94,7 +93,6 @@ impl Default for WindowUi {
             anim_preview: None,
             thumb_drag: None,
             slides_focused: false,
-            notes_buf: (0, usize::MAX, notes::Draft::default()),
             align_to: None,
             canvas_rect: None,
             canvas_scale: 1.0,
@@ -121,7 +119,6 @@ impl WindowUi {
             anim_preview: app.anim_preview.take(),
             thumb_drag: app.thumb_drag.take(),
             slides_focused: std::mem::replace(&mut app.slides_focused, false),
-            notes_buf: std::mem::replace(&mut app.notes_buf, (0, usize::MAX, notes::Draft::default())),
             align_to: app.align_to.take(),
             canvas_rect: app.canvas_rect.take(),
             canvas_scale: std::mem::replace(&mut app.canvas_scale, 1.0),
@@ -145,7 +142,6 @@ impl WindowUi {
         app.anim_preview = self.anim_preview;
         app.thumb_drag = self.thumb_drag;
         app.slides_focused = self.slides_focused;
-        app.notes_buf = self.notes_buf;
         app.align_to = self.align_to;
         app.canvas_rect = self.canvas_rect;
         app.canvas_scale = self.canvas_scale;
@@ -302,10 +298,6 @@ impl Windows {
     /// The interface state of every window but the drawn one, with the presentation it shows.
     pub(crate) fn parked(&self) -> impl Iterator<Item = (Option<u64>, &WindowUi)> {
         self.open.iter().filter_map(|w| w.ui.as_deref().map(|ui| (w.doc, ui)))
-    }
-
-    pub(crate) fn parked_mut(&mut self) -> impl Iterator<Item = &mut WindowUi> {
-        self.open.iter_mut().filter_map(|w| w.ui.as_deref_mut())
     }
 
     /// A parked window's interface state; `None` for the drawn window, whose state is in

@@ -5,13 +5,17 @@
 //! of them says what it holds every time it is drawn ([`SlideApp::field_holds`]), whichever window and
 //! presentation it is in: AutoRecover's copies take it, and a close, a save or an update finds it. A field that
 //! is no longer drawn gives its text at once ([`SlideApp::settle_fields_that_are_gone`]).
+//!
+//! This is the only copy of the text: the field shows what is held here, or what the presentation has. And it is
+//! typed over something: when an undo or another command changes that, or takes it away, the text is dropped.
+//! Kept, it would undo the undo, or go in the line or the slide that has the place of the one it was typed in.
 
 use egui::{Id, Response, ViewportId};
 use localslides_engine::{DocState, Selection, Target};
-use localslides_model::SlideId;
+use localslides_model::{ShapeId, SlideId};
 use serde_json::{Value, json};
 
-use crate::SlideApp;
+use crate::{SlideApp, notes};
 
 /// Where in a presentation a command runs: many work on the slide in view.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,14 +59,56 @@ pub(crate) struct Typed {
     pub(crate) place: Place,
     pub(crate) command: &'static str,
     pub(crate) params: Value,
+    /// Notes have formatting, which their field shows.
+    notes: Option<notes::Draft>,
 }
 
-/// A field that holds text, and the pass of its window that drew it last.
+impl Typed {
+    pub(crate) fn new(uid: u64, place: Place, command: &'static str, params: Value) -> Self {
+        Self { uid, place, command, params, notes: None }
+    }
+
+    /// The notes of a slide.
+    pub(crate) fn notes(uid: u64, slide: SlideId, draft: &notes::Draft) -> Self {
+        Self { notes: Some(draft.clone()), ..Self::new(uid, Place::slide(slide), "slide.notes", json!({"body": draft.body})) }
+    }
+
+    /// What `d` has where the text goes; `None` when it no longer has the slide, the shape or the line. A line
+    /// has no id: it is the same one while the graphic has as many and its text is the same.
+    fn over(&self, d: &DocState) -> Option<Value> {
+        let there = self.place.selection(d)?;
+        let shape = |id: &str| {
+            let id = ShapeId(u32::try_from(self.params.get(id)?.as_u64()?).ok()?);
+            localslides_model::find_shape(localslides_engine::cmd::current_shapes(&d.doc, &there)?, id)
+        };
+        match self.command {
+            "slide.notes" => serde_json::to_value(&d.doc.slides.get(there.slide)?.notes).ok(),
+            "text.set" => shape("id")?.text.as_ref().map(|text| json!(text.text())),
+            "shape.altText" => shape("id").map(|shape| json!(shape.descr)),
+            "smartArt.setNodes" => {
+                let nodes = &shape("id")?.diagram.as_ref()?.nodes;
+                let line = usize::try_from(self.params.get("index")?.as_u64()?).ok()?;
+                Some(json!([nodes.len(), nodes.get(line)?.text]))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A field that holds text, what the presentation had there, and the pass of its window that drew it last.
 pub(crate) struct Held {
     viewport: ViewportId,
     field: Id,
     pass: u64,
+    over: Value,
     typed: Typed,
+}
+
+impl Held {
+    /// Whether `d` is the presentation it was typed for, and still has what it was typed over.
+    fn stands(&self, d: &DocState) -> bool {
+        self.typed.uid == d.uid && self.typed.over(d).as_ref() == Some(&self.over)
+    }
 }
 
 impl SlideApp {
@@ -73,42 +119,63 @@ impl SlideApp {
         let (ctx, viewport) = (&field.ctx, field.ctx.viewport_id());
         self.held.retain(|held| (held.viewport, held.field, held.typed.uid) != (viewport, field.id, uid));
         let Some(typed) = typed else { return false };
-        if crate::widgets::typing_in(ctx, field.id) {
-            self.held.push(Held { viewport, field: field.id, pass: ctx.cumulative_pass_nr(), typed });
-            return false;
+        if !crate::widgets::typing_in(ctx, field.id) {
+            self.put(&typed);
+            return true;
         }
-        self.put(&typed);
-        true
+        if let Some(over) = self.document(uid).and_then(|d| typed.over(d)) {
+            self.held.push(Held { viewport, field: field.id, pass: ctx.cumulative_pass_nr(), over, typed });
+        }
+        false
+    }
+
+    fn document(&self, uid: u64) -> Option<&DocState> {
+        self.session.documents().iter().find(|d| d.uid == uid)
+    }
+
+    fn held_in(&self, ctx: &egui::Context, field: Id) -> Option<&Typed> {
+        let held = self.held.iter().find(|held| held.viewport == ctx.viewport_id() && held.field == field)?;
+        self.document(held.typed.uid).is_some_and(|d| held.stands(d)).then_some(&held.typed)
     }
 
     /// The text that the field `field` of the window being drawn holds.
     pub(crate) fn text_held(&self, ctx: &egui::Context, field: Id) -> Option<String> {
-        let held = self.held.iter().find(|held| held.viewport == ctx.viewport_id() && held.field == field)?;
-        held.typed.params.get("text").and_then(Value::as_str).map(str::to_string)
+        self.held_in(ctx, field)?.params.get("text").and_then(Value::as_str).map(str::to_string)
     }
 
-    /// The text typed for the presentation `d` that no command has put in it yet.
-    fn typed(&self, d: &DocState) -> Vec<Typed> {
+    /// The same for a field of notes.
+    pub(crate) fn notes_held(&self, ctx: &egui::Context, field: Id) -> Option<notes::Draft> {
+        self.held_in(ctx, field)?.notes.clone()
+    }
+
+    /// The properties typed in the File tab of any window for the presentation `d`.
+    fn typed_properties(&self, d: &DocState) -> Vec<Typed> {
         let stages = std::iter::once((self.shown_document, self.backstage.as_ref()))
             .chain(self.windows.parked().map(|(doc, window)| (doc, window.backstage.as_ref())));
         let properties = stages.filter(|(doc, _)| *doc == Some(d.uid)).filter_map(|(_, backstage)| backstage?.typed_properties(d));
-        let properties = properties.map(|params| Typed { uid: d.uid, place: Place::in_view(d), command: "file.properties", params });
-        properties.chain(self.held.iter().map(|held| &held.typed).filter(|typed| typed.uid == d.uid).cloned()).collect()
+        properties.map(|params| Typed::new(d.uid, Place::in_view(d), "file.properties", params)).collect()
     }
 
     /// The text typed for `d` that is not in it yet, as commands for a copy of it, which opens on its first
     /// slide.
     pub(crate) fn typed_text(&self, d: &DocState) -> Vec<(String, Value)> {
-        let there = self.typed(d).into_iter().filter(|typed| typed.place.selection(d).is_some());
+        let held = self.held.iter().filter(|held| held.stands(d)).map(|held| held.typed.clone());
+        let there = self.typed_properties(d).into_iter().chain(held);
         there.filter_map(|typed| Some([typed.place.go()?, (typed.command.to_string(), typed.params)])).flatten().collect()
     }
 
     /// Puts all the text being typed in its presentations: before a save, and before the app looks for unsaved
     /// work, as a close comes before the fields know that they were left.
     pub(crate) fn settle_typed_text(&mut self) {
-        let typed: Vec<_> = self.session.documents().iter().flat_map(|d| self.typed(d)).collect();
-        self.held.clear();
-        typed.iter().for_each(|typed| self.put(typed));
+        let properties: Vec<_> = self.session.documents().iter().flat_map(|d| self.typed_properties(d)).collect();
+        properties.iter().for_each(|typed| self.put(typed));
+        std::mem::take(&mut self.held).iter().for_each(|held| self.put_held(held));
+    }
+
+    fn put_held(&mut self, held: &Held) {
+        if self.document(held.typed.uid).is_some_and(|d| held.stands(d)) {
+            self.put(&held.typed);
+        }
     }
 
     /// Called as the pass that drew a window ends. A field that it did not draw is gone (its pane was closed,
@@ -119,7 +186,7 @@ impl SlideApp {
         self.held = held;
         let gone: Vec<Held> = gone;
         if !gone.is_empty() {
-            gone.iter().for_each(|held| self.put(&held.typed));
+            gone.iter().for_each(|held| self.put_held(held));
             ctx.request_repaint();
         }
     }
@@ -153,26 +220,23 @@ impl SlideApp {
         if let Some(active) = active {
             self.session.set_active(active);
         }
-        if typed.command == "slide.notes" {
-            // The pane that holds them, if it is not drawn, would save them again later.
-            let body = typed.params.get("body");
-            let panes = std::iter::once(&mut self.notes_buf).chain(self.windows.parked_mut().map(|window| &mut window.notes_buf));
-            for (uid, _, draft) in panes {
-                if *uid == typed.uid && draft.edited && serde_json::to_value(&draft.body).ok().as_ref() == body {
-                    draft.edited = false;
-                }
-            }
-        }
     }
 }
 
 #[cfg(test)]
 impl SlideApp {
+    /// The text of the only field that holds some.
+    pub(crate) fn held_text(&self) -> Option<String> {
+        let typed = &self.held.first()?.typed;
+        typed.notes.as_ref().map(|draft| draft.text.clone()).or_else(|| Some(typed.params.get("text")?.as_str()?.to_string()))
+    }
+
     /// Notes typed on the first slide, for tests that draw nothing.
     pub(crate) fn type_notes(&mut self) {
         let d = self.session.active().expect("a presentation");
-        let typed = Typed { uid: d.uid, place: Place::in_view(d), command: "slide.notes", params: json!({"text": "Typed"}) };
-        self.held.push(Held { viewport: ViewportId::ROOT, field: Id::NULL, pass: 0, typed });
+        let typed = Typed::new(d.uid, Place::in_view(d), "slide.notes", json!({"text": "Typed"}));
+        let over = typed.over(d).expect("a slide");
+        self.held.push(Held { viewport: ViewportId::ROOT, field: Id::NULL, pass: 0, over, typed });
     }
 }
 

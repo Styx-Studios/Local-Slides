@@ -92,6 +92,18 @@ pub(super) fn comments(app: &mut SlideApp, ui: &mut Ui) {
     }
 }
 
+/// Which comment a reply is for: the presentation, the slide, and its author, date and text, as a comment has no
+/// id; and how many before it on the slide have the same.
+pub(crate) type ReplyKey = (u64, u32, [String; 3], usize);
+
+pub(crate) fn reply_key(d: &localslides_engine::DocState, slide: usize, index: usize) -> Option<ReplyKey> {
+    let slide = d.doc.slides.get(slide)?;
+    let what = |c: &localslides_model::Comment| [c.author.clone(), c.date.clone(), c.text.clone()];
+    let (before, comment) = (slide.comments.get(..index)?, what(slide.comments.get(index)?));
+    let same = before.iter().filter(|c| what(c) == comment).count();
+    Some((d.uid, slide.id.0, comment, same))
+}
+
 fn focus_comment(app: &mut SlideApp, slide: usize, index: usize) {
     let _ = app.run("slide.go", json!({"index": slide}));
     app.ui.comment_focus = Some((slide, index));
@@ -100,6 +112,8 @@ fn focus_comment(app: &mut SlideApp, slide: usize, index: usize) {
 /// Render one comment card, preserving its slide/index identity and focus state through actions.
 fn comment_card(app: &mut SlideApp, ui: &mut Ui, slide: usize, index: usize, c: &localslides_model::Comment, focused: bool) {
     let t = Tokens::get(ui.ctx());
+    // Before a button below deletes it, and another one has its number.
+    let Some(key) = app.session.active().and_then(|d| reply_key(d, slide, index)) else { return };
     let stroke = if focused { Stroke::new(2.0, t.accent) } else { Stroke::NONE };
     let shown = egui::Frame::NONE
         .fill(if focused { t.selected } else { t.chrome })
@@ -150,9 +164,9 @@ fn comment_card(app: &mut SlideApp, ui: &mut Ui, slide: usize, index: usize, c: 
                         focus_comment(app, slide, index);
                         run(app, "comment.resolve", json!({"index": index, "resolved": !c.resolved}));
                     }
-                    let key = (app.session.active().map(|d| d.uid).unwrap_or_default(), slide, index);
                     let mut txt = app.replies.get(&key).cloned().unwrap_or_default();
-                    let r = ui.add(egui::TextEdit::singleline(&mut txt).hint_text(tl!("Reply…")).desired_width(ui.available_width()));
+                    let id = egui::Id::unique(("reply", ui.ctx().viewport_id(), &key));
+                    let r = ui.add(egui::TextEdit::singleline(&mut txt).id(id).hint_text(tl!("Reply…")).desired_width(ui.available_width()));
                     if r.lost_focus() && crate::widgets::enter_pressed(ui) && !txt.trim().is_empty() {
                         focus_comment(app, slide, index);
                         run(app, "comment.reply", json!({"index": index, "text": txt}));

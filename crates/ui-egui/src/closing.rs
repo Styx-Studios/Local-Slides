@@ -54,7 +54,6 @@ impl<'a> Open<'a> {
             show,
             // Text typed there is `typed`'s.
             backstage: _,
-            notes_buf: _,
             // Messages, and what the next click or frame decides.
             status: _,
             toast: _,
@@ -148,9 +147,9 @@ impl SlideApp {
     /// A reply typed and not sent, for a comment that the Comments pane shows.
     fn reply_at_risk(&self) -> bool {
         let Some(doc) = self.session.active().filter(|_| self.ui.pane.as_deref() == Some("comments")) else { return false };
-        self.replies.iter().any(|((uid, slide, index), text)| {
-            *uid == doc.uid && !text.trim().is_empty() && doc.doc.slides.get(*slide).is_some_and(|s| *index < s.comments.len())
-        })
+        let typed = |key: &crate::panels::ReplyKey| self.replies.get(key).is_some_and(|text| !text.trim().is_empty());
+        let comments = doc.doc.slides.iter().enumerate().flat_map(|(slide, s)| (0..s.comments.len()).map(move |i| (slide, i)));
+        !self.replies.is_empty() && comments.filter_map(|(slide, i)| crate::panels::reply_key(doc, slide, i)).any(|key| typed(&key))
     }
 }
 

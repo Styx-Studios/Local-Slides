@@ -283,7 +283,7 @@ fn accepted_no_descriptor_pass_retires_the_settled_tombstone() {
 #[test]
 fn focused_text_field_descriptor_keeps_the_settled_tombstone() {
     let mut h = harness(Session::with_new());
-    let notes = crate::status::notes_id(h.state().session.active().unwrap().uid);
+    let notes = crate::status::notes_id(h.state().session.active().unwrap());
     h.ctx.memory_mut(|m| m.request_focus(notes));
     h.run_steps(2);
     assert!(h.ctx.memory(|m| m.has_focus(notes)), "the notes TextEdit has focus");
@@ -331,7 +331,7 @@ fn composing_on_a_selected_shape_starts_editing_it() {
 #[test]
 fn korean_composes_in_the_notes_pane() {
     let mut h = harness(Session::with_new());
-    let id = crate::status::notes_id(h.state().session.active().unwrap().uid);
+    let id = crate::status::notes_id(h.state().session.active().unwrap());
     h.ctx.memory_mut(|m| m.request_focus(id));
     h.run_steps(2);
     assert!(h.ctx.memory(|m| m.has_focus(id)));
@@ -339,14 +339,14 @@ fn korean_composes_in_the_notes_pane() {
     for pre in ["ㄴ", "노", "놑", "노트"] {
         h.event(preedit(pre));
         h.run_steps(1);
-        assert_eq!(h.state().notes_buf.2.text, pre, "the preedit replaces the last one");
+        assert_eq!(h.state().held_text().as_deref(), Some(pre), "the preedit replaces the last one");
     }
     let ime = h.output().platform_output.ime.as_ref().expect("the notes field turns the input method on");
     let slide = h.state().slide_rect.unwrap();
     assert!(ime.cursor_rect.min.y > slide.max.y, "candidate window at the notes caret, under the slide");
     h.event(Event::Ime(ImeEvent::Commit("노트".into())));
     h.run_steps(1);
-    assert_eq!(h.state().notes_buf.2.text, "노트");
+    assert_eq!(h.state().held_text().as_deref(), Some("노트"));
     // Focus leaves the field (Escape): the notes are committed as one step.
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
@@ -1289,7 +1289,7 @@ fn actual_modal_without_discard_suspends_and_queues_no_token() {
 
     // Force a stock descriptor while the modal stays open. A token queued on the modal pass would
     // be attached to this descriptor by egui; there must be none.
-    let notes = crate::status::notes_id(h.state().session.active().unwrap().uid);
+    let notes = crate::status::notes_id(h.state().session.active().unwrap());
     h.ctx.memory_mut(|m| m.request_focus(notes));
     h.run_steps(1);
     let stock = h.output().platform_output.ime.as_ref().expect("the notes field publishes its own descriptor");
@@ -1389,7 +1389,7 @@ fn stock_focus_backstage_and_no_editor_routes_preserve_stock_output_and_rearm() 
     let mut h = harness(Session::with_new());
     let r1 = settled_title_reset(&mut h);
     let custom_owner = h.state().ime_target().unwrap().owner;
-    let notes = crate::status::notes_id(h.state().session.active().unwrap().uid);
+    let notes = crate::status::notes_id(h.state().session.active().unwrap());
     h.ctx.memory_mut(|m| m.request_focus(notes));
     h.run_steps(2);
     let stock = h.output().platform_output.ime.as_ref().expect("the notes field publishes its own IME descriptor");
