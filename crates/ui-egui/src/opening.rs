@@ -132,7 +132,7 @@ impl SlideApp {
                 cancel = ui.button(tl!("Cancel")).clicked();
             });
         });
-        if cancel || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if cancel || !crate::widgets::modal_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.cancel_opening();
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(100));

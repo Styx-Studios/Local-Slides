@@ -50,6 +50,7 @@ impl SlideApp {
     /// Keyboard and clipboard for the slide (when no text field has focus).
     pub(super) fn keyboard(&mut self, ctx: &egui::Context) {
         let events = ctx.input(|i| i.events.clone());
+        let covered = crate::widgets::modal_open(ctx);
         // Ctrl+V with only an image on the clipboard: egui-winit sends no Paste event and swallows the
         // key press, so the release of a V press never seen is the paste. Tracked even while a text
         // field has focus, so that a V typed there is not taken for one.
@@ -76,13 +77,13 @@ impl SlideApp {
             // File-tab navigation and document-free shortcuts remain available.
             self.suspend_ime_reset(viewport);
             self.route_ime_controls_only(ctx, &events);
-            if self.palette.is_none() && self.dialog.as_ref().is_none_or(|d| !d.modal()) && ctx.memory(|m| m.focused().is_none()) {
+            if !covered && self.palette.is_none() && self.dialog.as_ref().is_none_or(|d| !d.modal()) && ctx.memory(|m| m.focused().is_none()) {
                 self.route_backstage_keys(events);
             }
             self.drain_requests();
             return;
         }
-        let modal = self.dialog.as_ref().is_some_and(|d| d.modal()) || self.palette.is_some();
+        let modal = self.dialog.as_ref().is_some_and(|d| d.modal()) || self.palette.is_some() || covered;
         // While slide text is being edited, the text owns the keyboard (#93). Tab and the arrow
         // keys move egui's keyboard focus onto ordinary widgets (the window's drag handle, ribbon
         // buttons), and that stray focus would swallow every later key and end text entry. Let it

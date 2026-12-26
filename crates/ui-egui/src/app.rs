@@ -97,6 +97,8 @@ impl SlideApp {
             last_time: 0.0,
             last_recovery: 0.0,
             quit_confirmed: false,
+            closing_progress: crate::closing::Progress::default(),
+            replies: HashMap::new(),
             notes_buf: (0, usize::MAX, notes::Draft::default()),
             ui_fonts: uifonts::UiFonts::default(),
             thumb_drag: None,
@@ -186,9 +188,10 @@ impl SlideApp {
     /// File > Exit: quits the app, asking first when a presentation has unsaved changes (the
     /// window's close button asks the same question).
     pub fn request_quit(&mut self) {
+        self.settle_before_a_close();
         if self.session.documents().iter().any(|d| d.is_dirty()) {
             self.show = None;
-            self.dialog = Some(dialogs::Dialog::new("quit"));
+            self.ask_to_save("quit");
         } else if let Some(ctx) = &self.ctx {
             self.quit_confirmed = true;
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
@@ -270,12 +273,15 @@ impl SlideApp {
         // windows closes only it (see `windows::window_events`).
         if ctx.input(|i| i.viewport().close_requested()) {
             let last = self.window_count() <= 1;
+            if last && !self.quit_confirmed {
+                self.settle_typed_text(ctx);
+            }
             let asking = last && !self.quit_confirmed && self.session.documents().iter().any(|d| d.is_dirty());
             if asking {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.show = None;
                 if self.dialog.as_ref().is_none_or(|d| d.id != "quit") {
-                    self.dialog = Some(dialogs::Dialog::new("quit"));
+                    self.ask_to_save("quit");
                 }
             } else if last {
                 // The app is quitting (the close goes through): no slide show outlives it.
@@ -356,6 +362,7 @@ impl SlideApp {
         let t0 = now_ms();
         let t = theme::Tokens::get(&ctx);
         self.note_ui_text(&ctx);
+        crate::widgets::follow_typing(&ctx);
         self.media.sync_video_textures(&ctx);
         canvas::trackpad_twist(self, &ctx);
         eyedropper::tick(self, &ctx);

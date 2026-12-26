@@ -85,7 +85,7 @@ pub fn layout(app: &SlideApp, avail: Rect) -> (Rect, f32) {
 
 /// The mouse wheel or a trackpad flick turns slides when the canvas has nothing to scroll.
 fn wheel_navigation(app: &mut SlideApp, ui: &mut Ui, carry_id: egui::Id, doc_uid: u64) {
-    if app.anim_preview_active() || app.session.tool.marquee.is_some() || app.session.tool.dragging() {
+    if crate::widgets::modal_open(ui.ctx()) || app.anim_preview_active() || app.session.tool.marquee.is_some() || app.session.tool.dragging() {
         return;
     }
     let (_, mut carry): (u64, f32) = ui.data_mut(|d| d.get_temp(carry_id).unwrap_or_default());

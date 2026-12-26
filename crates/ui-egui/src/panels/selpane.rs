@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::SlideApp;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
+use crate::widgets;
 
 pub const ROW_H: f32 = 24.0;
 const INDENT: f32 = 14.0;
@@ -218,8 +219,8 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 }
                 app.selpane.rename_started = true;
             }
-            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            if out.lost_focus() || enter || esc {
+            let (enter, esc) = (widgets::enter_pressed(ui), widgets::key_pressed(ui, egui::Key::Escape));
+            if widgets::left_field(&out) || enter || esc {
                 app.selpane.renaming = None;
                 app.selpane.rename_started = false;
                 if !esc && buf.trim() != row.name && !buf.trim().is_empty() {

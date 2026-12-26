@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::SlideApp;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
+use crate::widgets;
 
 /// Sorter-only state. Nothing here is part of the document.
 #[derive(Debug, Default)]
@@ -110,9 +111,9 @@ fn section_header(app: &mut SlideApp, ui: &mut Ui, h: &Header<'_>) -> Rect {
             }
             app.sorter.rename_started = true;
         }
-        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        let (enter, esc) = (widgets::enter_pressed(ui), widgets::key_pressed(ui, egui::Key::Escape));
         // The frame that asks for focus has not had it yet; committing then would cancel the rename.
-        if already && (out.lost_focus() || enter || esc) {
+        if already && (widgets::left_field(&out) || enter || esc) {
             app.sorter.renaming = None;
             app.sorter.rename_started = false;
             let trimmed = buf.trim();
@@ -399,9 +400,9 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(notes_rect));
     // A draft belongs to this document and to the notes it started from (#413): another document,
     // a reorder or an undo that changes them drops it.
-    let id = egui::Id::unique(("notespage", st.uid, idx));
+    let id = notes_draft_id(st.uid, idx);
     let edit_id = egui::Id::unique(("notespage-edit", idx));
-    let focused = child.ctx().memory(|m| m.has_focus(edit_id));
+    let focused = widgets::typing_in(child.ctx(), edit_id);
     let notes_of = |app: &SlideApp| app.session.active().and_then(|st| st.doc.slides.get(idx)).map(|s| s.notes.clone()).unwrap_or_default();
     let notes = notes_of(app);
     let stored: Option<(localslides_model::text::TextBody, crate::notes::Draft)> = child.data_mut(|d| d.get_temp(id));
@@ -420,7 +421,7 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     })
     .response
     .response;
-    if r.lost_focus() && draft.edited {
+    if widgets::left_field(&r) && draft.edited {
         draft.edited = false;
         let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
     }
@@ -485,13 +486,51 @@ fn outline_estimate(s: &localslides_model::Slide) -> f32 {
 }
 
 /// One slide in the outline: number, title editor, then its other text.
+/// Where the text typed in the notes of a page, in the Notes Page view, waits for the field to be left.
+pub(crate) fn notes_draft_id(uid: u64, slide: usize) -> egui::Id {
+    egui::Id::unique(("notespage", uid, slide))
+}
+
+fn title_draft_id(s: &localslides_model::Slide) -> egui::Id {
+    egui::Id::unique(("ol-title", s.id.0))
+}
+
+fn body_draft_id(s: &localslides_model::Slide, sh: &localslides_model::Shape) -> egui::Id {
+    egui::Id::unique(("ol-body", s.id.0, sh.id.0))
+}
+
+/// A text as the outline shows it: a tab for each level of its paragraphs.
+fn outline_text(tb: &localslides_model::text::TextBody) -> String {
+    tb.paragraphs.iter().map(|p| format!("{}{}", "\t".repeat(p.level as usize), p.text())).collect::<Vec<_>>().join("\n")
+}
+
+/// The text typed in the outline on the current slide of `d` that no command has put there yet.
+pub(crate) fn outline_drafts(ctx: &egui::Context, d: &localslides_engine::DocState) -> Vec<(String, serde_json::Value)> {
+    let Some(s) = d.current_slide() else { return Vec::new() };
+    let set = |id: u32, text: String| ("text.set".to_string(), json!({"id": id, "text": text}));
+    let mut typed = Vec::new();
+    for sh in &s.shapes {
+        let title = sh.ph_type().is_some_and(|k| k.is_title());
+        let (id, saved) =
+            if title { (title_draft_id(s), s.title()) } else { (body_draft_id(s, sh), sh.text.as_ref().map(outline_text).unwrap_or_default()) };
+        if let Some(text) = ctx.data(|data| data.get_temp::<String>(id)).filter(|text| *text != saved) {
+            typed.push(set(sh.id.0, text));
+            if title {
+                // The first title is the one the outline edits.
+                break;
+            }
+        }
+    }
+    typed
+}
+
 fn outline_slide(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, i: usize, s: &localslides_model::Slide, cur: usize) {
     let title_shape = s.shapes.iter().find(|x| x.ph_type().is_some_and(|k| k.is_title())).map(|x| x.id.0);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(format!("{}", i + 1)).color(t.text_dim));
         let (r, _) = ui.allocate_exact_size(vec2(14.0, 10.0), Sense::hover());
         ui.painter().rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, if i == cur { t.accent } else { t.text_dim }), egui::StrokeKind::Inside);
-        let id = egui::Id::unique(("ol-title", s.id.0));
+        let id = title_draft_id(s);
         let cur_title = s.title();
         let mut v: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_else(|| cur_title.clone()));
         let resp = ui.add(
@@ -500,13 +539,13 @@ fn outline_slide(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, i: usize, s: &loca
         if resp.gained_focus() {
             let _ = app.run("slide.go", json!({"index": i}));
         }
-        if resp.lost_focus()
+        if widgets::left_field(&resp)
             && v != cur_title
             && let Some(tid) = title_shape
         {
             let _ = app.run("text.set", json!({"id": tid, "text": v}));
         }
-        if !resp.has_focus() {
+        if !widgets::typing_in(ui.ctx(), resp.id) {
             ui.data_mut(|d| d.remove::<String>(id));
         } else {
             ui.data_mut(|d| d.insert_temp(id, v));
@@ -517,8 +556,8 @@ fn outline_slide(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, i: usize, s: &loca
         if tb.is_empty() {
             continue;
         }
-        let id = egui::Id::unique(("ol-body", s.id.0, sh.id.0));
-        let cur_text: String = tb.paragraphs.iter().map(|p| format!("{}{}", "\t".repeat(p.level as usize), p.text())).collect::<Vec<_>>().join("\n");
+        let id = body_draft_id(s, sh);
+        let cur_text = outline_text(tb);
         let mut v: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_else(|| cur_text.clone()));
         ui.horizontal(|ui| {
             ui.add_space(36.0);
@@ -527,10 +566,10 @@ fn outline_slide(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, i: usize, s: &loca
             if resp.gained_focus() {
                 let _ = app.run("slide.go", json!({"index": i}));
             }
-            if resp.lost_focus() && v != cur_text {
+            if widgets::left_field(&resp) && v != cur_text {
                 let _ = app.run("text.set", json!({"id": sh.id.0, "text": v}));
             }
-            if !resp.has_focus() {
+            if !widgets::typing_in(ui.ctx(), resp.id) {
                 ui.data_mut(|d| d.remove::<String>(id));
             } else {
                 ui.data_mut(|d| d.insert_temp(id, v.clone()));

@@ -8,6 +8,68 @@ use localslides_model::ColorRef;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
 
+/// Whether a modal covers this window: the update card, an AI window. Nothing behind it takes a key.
+pub(crate) fn modal_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer()).is_some()
+}
+
+/// Whether `key` was pressed for `ui`: a modal over it has the keyboard, though egui shows its keys to
+/// whoever asks.
+pub(crate) fn key_pressed(ui: &Ui, key: egui::Key) -> bool {
+    ui.memory(|m| m.is_above_modal_layer(ui.layer_id())) && ui.input(|i| i.key_pressed(key))
+}
+
+pub(crate) fn enter_pressed(ui: &Ui) -> bool {
+    key_pressed(ui, egui::Key::Enter)
+}
+
+/// Whether the person left the text field. A modal takes the keyboard without ending the typing: the field
+/// has it back when the modal closes ([`follow_typing`]).
+pub(crate) fn left_field(field: &Response) -> bool {
+    field.lost_focus() && !modal_open(&field.ctx)
+}
+
+/// Whether the person is typing in the text field `id`, also when a modal covers it for the moment.
+pub(crate) fn typing_in(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.memory(|m| m.has_focus(id)) || modal_open(ctx) && ctx.data(|d| d.get_temp::<Typing>(typing_id(ctx))).is_some_and(|t| t.field == id)
+}
+
+/// The text field a window has the keyboard in, and whether a modal took it from there.
+#[derive(Clone, Copy)]
+struct Typing {
+    field: egui::Id,
+    covered: bool,
+}
+
+fn typing_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("typing", ctx.viewport_id()))
+}
+
+/// Gives the keyboard back to the text field that had it before a modal opened. Call it as a window's pass
+/// starts.
+pub(crate) fn follow_typing(ctx: &egui::Context) {
+    let key = typing_id(ctx);
+    let before = ctx.data(|d| d.get_temp::<Typing>(key));
+    if modal_open(ctx) {
+        if let Some(typing) = before {
+            ctx.data_mut(|d| d.insert_temp(key, Typing { covered: true, ..typing }));
+        }
+        return;
+    }
+    if let Some(Typing { field, covered: true }) = before
+        && !ctx.text_edit_focused()
+    {
+        ctx.memory_mut(|m| m.request_focus(field));
+    }
+    let field = ctx.memory(|m| m.focused()).filter(|_| ctx.text_edit_focused());
+    ctx.data_mut(|d| match field {
+        Some(field) => {
+            d.insert_temp(key, Typing { field, covered: false });
+        }
+        None => d.remove::<Typing>(key),
+    });
+}
+
 /// Height of the ribbon's content area.
 pub const RIBBON_H: f32 = 66.0;
 
@@ -473,7 +535,7 @@ pub fn color_grid(ui: &mut Ui, scheme: &ColorScheme, none_label: Option<&str>) -
         ui.label(tl!("More Colors… #"));
         let r = ui.add(egui::TextEdit::singleline(&mut hex).desired_width(70.0).hint_text("RRGGBB"));
         if r.lost_focus()
-            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && enter_pressed(ui)
             && let Some(c) = Rgba::from_hex(&hex)
         {
             out = Some(Some(ColorRef::rgb(c)));

@@ -150,15 +150,19 @@ fn comment_card(app: &mut SlideApp, ui: &mut Ui, slide: usize, index: usize, c: 
                         focus_comment(app, slide, index);
                         run(app, "comment.resolve", json!({"index": index, "resolved": !c.resolved}));
                     }
-                    let id = ui.scope_id().with(("reply", slide, index));
-                    let mut txt: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
+                    let key = (app.session.active().map(|d| d.uid).unwrap_or_default(), slide, index);
+                    let mut txt = app.replies.get(&key).cloned().unwrap_or_default();
                     let r = ui.add(egui::TextEdit::singleline(&mut txt).hint_text(tl!("Reply…")).desired_width(ui.available_width()));
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !txt.trim().is_empty() {
+                    if r.lost_focus() && crate::widgets::enter_pressed(ui) && !txt.trim().is_empty() {
                         focus_comment(app, slide, index);
                         run(app, "comment.reply", json!({"index": index, "text": txt}));
                         txt.clear();
                     }
-                    ui.data_mut(|d| d.insert_temp(id, txt));
+                    if txt.is_empty() {
+                        app.replies.remove(&key);
+                    } else {
+                        app.replies.insert(key, txt);
+                    }
                 });
             });
         });

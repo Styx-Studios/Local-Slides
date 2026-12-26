@@ -6,6 +6,9 @@ use super::{Color32, Presentation, Show, ShowAction};
 /// audience window and Presenter View use this path, including animation steps and end-of-show.
 /// `presenter` is true for Presenter View, where G opens that window's own grid (#1130).
 pub(super) fn keyboard(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f64, presenter: bool) -> bool {
+    if crate::widgets::modal_open(ctx) {
+        return true;
+    }
     let keys: Vec<(egui::Key, egui::Modifiers)> = ctx.input(|i| {
         i.events
             .iter()

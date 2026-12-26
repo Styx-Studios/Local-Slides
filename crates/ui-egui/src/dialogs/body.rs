@@ -32,6 +32,7 @@ pub(super) fn body(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         "setupShow" => dlg_setup_show(app, ui, d),
         "quit" => dlg_quit(app, ui, d),
         "close" => dlg_close(app, ui, d),
+        crate::recovery_ui::UNOPENED => dlg_unopened_copies(ui, d),
         "zoom" => zoom_dialog(app, ui, d),
         "comment" => dlg_comment(app, ui, d),
         "bullets" => dlg_bullets(app, ui, d),
@@ -309,7 +310,7 @@ fn dlg_quit(app: &mut SlideApp, ui: &mut Ui, _d: &mut Dialog) -> bool {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let save = ui.add(egui::Button::new(egui::RichText::new(tl!("Save")).color(t.accent_text)).fill(t.accent).min_size(vec2(72.0, 24.0)));
-            if save.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if save.clicked() || crate::widgets::enter_pressed(ui) {
                 if app.save_all() {
                     app.quit_confirmed = true;
                     ui.ctx().send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
@@ -322,6 +323,29 @@ fn dlg_quit(app: &mut SlideApp, ui: &mut Ui, _d: &mut Dialog) -> bool {
         });
     });
     done
+}
+
+/// The copies of unsaved presentations that stayed closed. The files are the person's to delete.
+fn dlg_unopened_copies(ui: &mut Ui, d: &Dialog) -> bool {
+    ui.set_max_width(560.0);
+    ui.label(tl!(super::UNOPENED_TEXT));
+    ui.add_space(8.0);
+    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+        for copy in d.params.as_array().into_iter().flatten() {
+            let text = |key: &str| copy.get(key).and_then(Value::as_str).unwrap_or_default();
+            let title = if text("title").is_empty() { tl!("Presentation") } else { text("title") };
+            ui.label(egui::RichText::new(title).strong());
+            ui.add(egui::Label::new(text("file")).selectable(true).wrap());
+            ui.add_space(4.0);
+        }
+    });
+    ui.add_space(8.0);
+    let t = Tokens::get(ui.ctx());
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add(egui::Button::new(egui::RichText::new(tl!("Close")).color(t.accent_text)).fill(t.accent).min_size(vec2(72.0, 24.0))).clicked()
+            || crate::widgets::enter_pressed(ui)
+    })
+    .inner
 }
 
 fn dlg_close(app: &mut SlideApp, ui: &mut Ui, _d: &mut Dialog) -> bool {
@@ -339,7 +363,7 @@ fn dlg_close(app: &mut SlideApp, ui: &mut Ui, _d: &mut Dialog) -> bool {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let save = ui.add(egui::Button::new(egui::RichText::new(tl!("Save")).color(t.accent_text)).fill(t.accent).min_size(vec2(72.0, 24.0)));
-            if save.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if save.clicked() || crate::widgets::enter_pressed(ui) {
                 app.save();
                 // In the browser a save is a download: the presentation stays "unsaved".
                 let web = app.services.pick_save.is_none() && app.services.download.is_some();
@@ -1324,7 +1348,7 @@ fn dlg_about(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     ui.add_space(8.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add(egui::Button::new(egui::RichText::new(tl!("Close")).color(t.accent_text)).fill(t.accent).min_size(vec2(72.0, 24.0))).clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || crate::widgets::enter_pressed(ui)
     })
     .inner
 }

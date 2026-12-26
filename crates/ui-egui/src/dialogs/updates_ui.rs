@@ -1,16 +1,16 @@
 //! One background check at start-up (and on demand from Help) for a newer release, and the modal
 //! prompt that offers to update and restart. The flow itself is `craft_update::updater::Updater`.
 
-use craft_update::updater::{Action, Status, Updater};
+use craft_update::updater::{Status, Updater};
 use craft_update::{CheckResultDialog, CheckResultResponse};
 
 use crate::SlideApp;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) struct Runtime {
-    updater: Updater,
-    /// The desktop host turns the check at start on; tests and the web build leave it off.
+    pub(crate) updater: Updater,
+    /// The desktop host turns the check at start on; tests leave it off.
     enabled: bool,
     check_requested: bool,
     /// A manual check's result dialog is showing (checking, up to date or failed).
@@ -19,8 +19,21 @@ pub(crate) struct Runtime {
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self { updater: Updater::new(&crate::UPDATE_APP, VERSION), enabled: false, check_requested: false, result_open: false }
+        Self { updater: detached(), enabled: false, check_requested: false, result_open: false }
     }
+}
+
+/// The updater an app is made with. One with a source of its own has no network and no folders, so
+/// it neither takes the person's `window.lock` nor calls off an update that waits for their window.
+/// The desktop app's own comes from [`SlideApp::use_system`].
+fn detached() -> Updater {
+    Updater::new(&crate::UPDATE_APP, VERSION).with_source(std::sync::Arc::new(|| Err("this window has no access to the network".to_string())))
+}
+
+/// The real thing, but for its folders, which are under `root`.
+#[cfg(test)]
+pub(crate) fn updater_in(root: &std::path::Path) -> Updater {
+    Updater::new(&crate::UPDATE_APP, VERSION).with_paths(craft_update::Paths::under(root))
 }
 
 pub(crate) fn enable(app: &mut SlideApp) {
@@ -68,14 +81,7 @@ pub(crate) fn check_pending(app: &SlideApp) -> bool {
 }
 
 pub(crate) fn show(app: &mut SlideApp, ctx: &egui::Context) {
-    // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
-    let clean = !app.session.documents().iter().any(|d| d.is_dirty());
-    match app.updates_rt.updater.show_if(ctx, clean) {
-        Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
-        // The app's close path asks about unsaved work; the restart helper relaunches once the process exits.
-        Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-        Action::None => {}
-    }
+    app.update_step(ctx, Updater::show_if);
     let rt = &mut app.updates_rt;
     if rt.result_open {
         match CheckResultDialog::new(&crate::UPDATE_APP, VERSION).show(ctx, rt.updater.status()) {

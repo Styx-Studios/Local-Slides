@@ -1,5 +1,10 @@
 use super::{SlideApp, Tokens, Ui, Value, json, run};
 
+/// The field of line `i` of the graphic `gid`.
+pub(crate) fn smartart_line_id(gid: u32, i: usize) -> egui::Id {
+    egui::Id::unique(("smartart_line", gid, i))
+}
+
 /// SmartArt Text Pane: one line per node, indented by level. Enter adds a line after, Tab and
 /// Shift+Tab demote and promote, Backspace in an empty line removes it.
 pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
@@ -20,7 +25,7 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
     ui.add_space(4.0);
     for (i, node) in d.nodes.iter().enumerate() {
         let Some(draft) = drafts.get_mut(i) else { break };
-        let id = egui::Id::unique(("smartart_line", gid.0, i));
+        let id = smartart_line_id(gid.0, i);
         ui.horizontal(|ui| {
             ui.add_space(16.0 * node.level as f32);
             ui.label("•");
@@ -34,13 +39,13 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
                 app.ui.smartart_row = i;
             }
             if r.has_focus() {
-                let back = ui.input(|inp| inp.key_pressed(egui::Key::Backspace));
+                let back = crate::widgets::key_pressed(ui, egui::Key::Backspace);
                 if back && draft.is_empty() && texts.get(i).is_some_and(String::is_empty) && d.nodes.len() > 1 {
                     action = Some(("smartArt.removeNode", json!({"index": i})));
                     focus_row = Some(i.saturating_sub(1));
                 }
             }
-            if r.lost_focus() {
+            if crate::widgets::left_field(&r) {
                 let (tab, shift) = ui.input(|inp| (inp.key_pressed(egui::Key::Tab), inp.modifiers.shift));
                 if tab {
                     action = Some((if shift { "smartArt.promote" } else { "smartArt.demote" }, json!({"index": i})));

@@ -29,6 +29,9 @@ impl Dialog {
     }
 }
 
+/// Above the list of the copies that stayed closed ([`crate::recovery_ui::UNOPENED`]).
+pub(crate) const UNOPENED_TEXT: &str = "Copies of presentations with unsaved changes could not be opened, and are still on this computer. To stop this message, delete the file of each one:";
+
 fn title(id: &str) -> &'static str {
     match id {
         "table" => "Insert Table",
@@ -71,6 +74,7 @@ fn title(id: &str) -> &'static str {
         "bullets" => "Bullets and Numbering",
         "action" => "Action Settings",
         "quit" => "Local Slides",
+        crate::recovery_ui::UNOPENED => "Presentations Not Opened",
         "themeColors" => "Create New Theme Colors",
         "themeFonts" => "Create New Theme Fonts",
         _ => "Local Slides",
@@ -109,7 +113,7 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
         }
         close = body(app, ui, &mut d);
     });
-    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let escape = !crate::widgets::modal_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if open && !close && !escape {
         app.dialog = Some(d);
     } else if !close && d.id == "preferences" {
@@ -133,7 +137,7 @@ fn buttons(ui: &mut Ui, ok_label: &str) -> (bool, bool) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let t = Tokens::get(ui.ctx());
         if ui.add(egui::Button::new(egui::RichText::new(tl!(ok_label)).color(t.accent_text)).fill(t.accent).min_size(vec2(72.0, 24.0))).clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+            || crate::widgets::enter_pressed(ui)
         {
             ok = true;
         }

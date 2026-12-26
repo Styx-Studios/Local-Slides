@@ -78,6 +78,7 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
         });
         ui.add_space(30.0);
         ui.vertical(|ui| {
+            bs.props_shown = true;
             heading(ui, "Properties");
             let props = v.get("properties").cloned().unwrap_or_default();
             let size = v.get("bytes").and_then(Value::as_u64).map(format_bytes);
@@ -98,12 +99,12 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
                     let l = ui.label(RichText::new(tl!(label)).color(t.text_dim));
                     let id = ui.make_persistent_id(("backstage_prop", *key));
                     let resp = ui.add(egui::TextEdit::singleline(draft).id(id).hint_text(tl!(hint)).desired_width(300.0)).labelled_by(l.id);
-                    if resp.lost_focus() && *draft != saved {
+                    if crate::widgets::left_field(&resp) && *draft != saved {
                         // Commit first: a click on another field takes the focus before this one is drawn.
                         let mut p = serde_json::Map::new();
                         p.insert((*key).to_string(), json!(draft.clone()));
                         let _ = app.run("file.properties", Value::Object(p));
-                    } else if !resp.has_focus() && *draft != saved {
+                    } else if !crate::widgets::typing_in(ui.ctx(), resp.id) && *draft != saved {
                         // Show the presentation's value unless the field is being edited (undo...).
                         draft.clone_from(&saved);
                         ui.ctx().request_repaint();
@@ -122,15 +123,24 @@ pub(super) fn commit_props(app: &mut SlideApp, bs: &Backstage) {
     if bs.page != Page::Info {
         return;
     }
-    let Ok(v) = app.session.execute("file.info", &json!({})) else { return };
-    let mut p = serde_json::Map::new();
-    for ((key, _, _), draft) in PROPERTIES.iter().zip(&bs.props) {
-        if v["properties"].get(*key).and_then(Value::as_str).unwrap_or("") != *draft {
-            p.insert((*key).to_string(), json!(draft));
-        }
+    let typed = app.session.active().and_then(|d| bs.typed_properties(d));
+    if let Some(p) = typed {
+        let _ = app.run("file.properties", p);
     }
-    if !p.is_empty() {
-        let _ = app.run("file.properties", Value::Object(p));
+}
+
+impl Backstage {
+    /// What the Info page's fields hold and `d` does not, as `file.properties` takes it.
+    pub(crate) fn typed_properties(&self, d: &localslides_engine::DocState) -> Option<Value> {
+        // Another presentation's: they are filled in when the page is drawn for this one.
+        if self.page != Page::Info || !self.props_shown || self.docs.1 != Some(d.uid) {
+            return None;
+        }
+        let saved = serde_json::to_value(&d.doc.props).unwrap_or_default();
+        let typed =
+            PROPERTIES.iter().zip(&self.props).filter(|((key, _, _), draft)| saved.get(*key).and_then(Value::as_str).unwrap_or("") != **draft);
+        let typed: serde_json::Map<_, _> = typed.map(|((key, _, _), draft)| ((*key).to_string(), json!(draft))).collect();
+        (!typed.is_empty()).then_some(Value::Object(typed))
     }
 }
 

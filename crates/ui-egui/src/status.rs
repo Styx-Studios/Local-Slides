@@ -187,7 +187,7 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
     // Save an edited draft once the field has lost focus or another slide is shown (before
     // anything reloads it), to the slide it was written on.
     let id = egui::Id::unique("notes_edit");
-    let focused = ui.ctx().memory(|m| m.has_focus(id));
+    let focused = crate::widgets::typing_in(ui.ctx(), id);
     if app.notes_buf.2.edited && (!focused || app.notes_buf.0 != uid || app.notes_buf.1 != idx) {
         app.notes_buf.2.edited = false;
         if app.notes_buf.0 == uid {
@@ -302,7 +302,7 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
                 draft.edited = false;
                 let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
             }
-            if r.lost_focus() && draft.edited {
+            if crate::widgets::left_field(&r) && draft.edited {
                 draft.edited = false;
                 let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
             }

@@ -183,6 +183,8 @@ pub struct Backstage {
     pub query: String,
     /// Info: property drafts while a field is being edited.
     props: Vec<String>,
+    /// The Info page was drawn since it opened, so its drafts start from the presentation's properties.
+    props_shown: bool,
     pub print_scope: PrintScope,
     pub print_range: String,
     /// `slides`, `notes`, or `h1`…`h9` (handouts with that many slides a page).
@@ -212,6 +214,7 @@ impl Backstage {
             focus: None,
             query: String::new(),
             props: vec![String::new(); PROPERTIES.len()],
+            props_shown: false,
             print_scope: PrintScope::All,
             print_range: String::new(),
             print_layout: "slides",

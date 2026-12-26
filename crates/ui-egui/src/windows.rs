@@ -299,6 +299,15 @@ impl Windows {
         self.open.iter().map(|w| w.key).collect()
     }
 
+    /// The interface state of every window but the drawn one, with the presentation it shows.
+    pub(crate) fn parked(&self) -> impl Iterator<Item = (Option<u64>, &WindowUi)> {
+        self.open.iter().filter_map(|w| w.ui.as_deref().map(|ui| (w.doc, ui)))
+    }
+
+    pub(crate) fn parked_mut(&mut self) -> impl Iterator<Item = &mut WindowUi> {
+        self.open.iter_mut().filter_map(|w| w.ui.as_deref_mut())
+    }
+
     /// A parked window's interface state; `None` for the drawn window, whose state is in
     /// [`SlideApp`]'s fields, and for a key that is not open.
     pub(crate) fn parked_ui_mut(&mut self, key: u64) -> Option<&mut WindowUi> {
@@ -880,6 +889,7 @@ impl SlideApp {
             return;
         }
         self.focus_window(key);
+        self.settle_before_a_close();
         let Some(uid) = self.windows.doc_of(key) else {
             // The start screen's empty window: nothing to ask about.
             self.remove_window(key);
@@ -891,7 +901,7 @@ impl SlideApp {
             return;
         }
         if self.session.documents().iter().any(|d| d.uid == uid && d.is_dirty()) {
-            self.dialog = Some(dialogs::Dialog::new("close"));
+            self.ask_to_save("close");
             return;
         }
         self.remove_window(key);
@@ -905,7 +915,7 @@ impl SlideApp {
         if !self.windows.native {
             match self.session.active() {
                 None => {}
-                Some(d) if d.is_dirty() => self.dialog = Some(dialogs::Dialog::new("close")),
+                Some(d) if d.is_dirty() => self.ask_to_save("close"),
                 Some(_) => {
                     let _ = self.run("file.close", json!({}));
                 }
@@ -917,9 +927,10 @@ impl SlideApp {
             return;
         }
         // The last window stays open: close its presentation, leaving the start screen.
+        self.settle_before_a_close();
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
         if self.session.active().is_some_and(|d| d.is_dirty()) {
-            self.dialog = Some(dialogs::Dialog::new("close"));
+            self.ask_to_save("close");
             return;
         }
         self.close_document_uid(uid);

@@ -9,7 +9,7 @@ pub(super) fn find_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bo
         let label = ui.add_sized(vec2(120.0, 20.0), egui::Label::new(tl!("Find what:")));
         let r = ui.add(egui::TextEdit::singleline(&mut what).desired_width(180.0)).labelled_by(label.id);
         // Enter finds the next match and leaves the keyboard here, so the search can be changed.
-        if !d.fields.contains_key("focused") || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+        if !d.fields.contains_key("focused") || (r.lost_focus() && crate::widgets::enter_pressed(ui)) {
             r.request_focus();
             d.fields.insert("focused".into(), "1".into());
         }
@@ -27,7 +27,7 @@ pub(super) fn find_dialog(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bo
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let has = !text.is_empty();
-        if ui.add_enabled(has, egui::Button::new(tl!("Find Next"))).clicked() || (has && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+        if ui.add_enabled(has, egui::Button::new(tl!("Find Next"))).clicked() || (has && crate::widgets::enter_pressed(ui)) {
             find_next = true;
         }
         if replace_mode {

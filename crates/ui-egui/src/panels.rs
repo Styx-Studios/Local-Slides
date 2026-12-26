@@ -28,6 +28,7 @@ pub(crate) use format_shape::text_transparency_slider;
 #[cfg(test)]
 use format_shape::{fill_transparency_to_apply, solid_fill_transparency_percent};
 use smartart::smartart;
+pub(crate) use smartart::smartart_line_id;
 use thesaurus::thesaurus;
 
 pub fn show(app: &mut SlideApp, ui: &mut Ui) {
