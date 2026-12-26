@@ -5,7 +5,7 @@ use localslides_engine::{DocState, Session};
 use serde_json::json;
 
 use super::*;
-use crate::{Services, backstage};
+use crate::{Services, ViewMode, backstage};
 
 type Harness = egui_kittest::Harness<'static, SlideApp>;
 
@@ -40,10 +40,10 @@ fn everything(doc: &DocState) -> String {
 fn text_still_in_a_field_is_not_lost() {
     type Field = (&'static str, fn(&mut SlideApp) -> Option<egui::Id>);
     let fields: [Field; 6] = [
-        ("the notes pane", |_| Some(egui::Id::unique("notes_edit"))),
+        ("the notes pane", |app| Some(crate::status::notes_id(app.session.active().unwrap().uid))),
         ("the notes page", |app| {
             app.ui.view = ViewMode::NotesPage;
-            Some(egui::Id::unique(("notespage-edit", 0usize)))
+            Some(crate::sorter::notes_page_id(app.session.active().unwrap().uid, 0))
         }),
         ("a title in the outline", |app| {
             app.ui.view = ViewMode::Outline;
@@ -54,7 +54,7 @@ fn text_still_in_a_field_is_not_lost() {
             app.ui.smartart_focus = Some(0);
             None
         }),
-        ("the notes pane of another window", |_| Some(egui::Id::unique("notes_edit"))),
+        ("the notes pane of another window", |app| Some(crate::status::notes_id(app.session.active().unwrap().uid))),
         ("the properties", |app| {
             app.open_backstage(backstage::Page::Info);
             None
@@ -141,4 +141,31 @@ fn the_messages_about_the_copies_are_translated() {
     assert_eq!(different.len(), said.len(), "{said:?}");
     app.tell_recovered(0);
     assert!(app.status.is_none());
+}
+
+/// Two new presentations have the same ids for their slides and shapes: the title typed in one was put in the
+/// other, by the copy and by the close.
+#[test]
+fn a_title_typed_in_the_outline_stays_in_its_presentation() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let mut h = harness();
+    h.state_mut().ui.view = ViewMode::Outline;
+    h.run_steps(4);
+    let fields: Vec<_> = h.get_all_by_role(egui::accesskit::Role::TextInput).collect();
+    fields.iter().find(|node| node.accesskit_node().value().unwrap_or_default() == "Title").unwrap().focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("Zyx".into()));
+    h.run_steps(1);
+    h.state_mut().run("file.new", json!({})).unwrap();
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
+    h.state_mut().run("text.set", json!({"id": title, "text": "Other"})).unwrap();
+    let doc = h.state_mut().session.active_mut().unwrap();
+    doc.saved_doc = doc.doc.clone();
+    h.state_mut().sync_document();
+    let first = h.state().session.documents()[0].uid;
+    assert_eq!(h.state().unsaved_work().iter().map(|work| work.uid).collect::<Vec<_>>(), [first]);
+    h.state_mut().request_quit();
+    let has = |i: usize| everything(&h.state().session.documents()[i]).contains("Zyx");
+    assert_eq!([has(0), has(1)], [true, false]);
+    assert!(!h.state().session.documents()[1].is_dirty());
 }

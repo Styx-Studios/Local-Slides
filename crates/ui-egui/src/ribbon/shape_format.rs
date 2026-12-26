@@ -230,7 +230,7 @@ pub(super) fn shape_format(app: &mut SlideApp, ui: &mut Ui) {
 /// squircle. The radius is taken from the rectangle when the slider is first used and kept (in egui
 /// memory, per shape) so later moves re-smooth the same corners.
 fn smooth_corners_row(app: &mut SlideApp, ui: &mut egui::Ui) {
-    let Some((id, radius)) = app.session.active().and_then(|d| {
+    let Some((shape, radius)) = app.session.active().and_then(|d| {
         let id = *d.selection.shapes.first()?;
         let sh = d.shape(id)?;
         let x = sh.xfrm?;
@@ -242,11 +242,11 @@ fn smooth_corners_row(app: &mut SlideApp, ui: &mut egui::Ui) {
             localslides_model::Geom::Preset { name, .. } if name == "rect" => Some(ss * 16667.0 / 100000.0),
             _ => None,
         };
-        Some((id, own))
+        Some(((d.uid, id.0), own))
     }) else {
         return;
     };
-    let key = egui::Id::unique(("localslides-smooth-corners", id.0));
+    let key = egui::Id::unique(("localslides-smooth-corners", shape));
     let mut state: (f64, f64) = ui.data(|d| d.get_temp(key)).unwrap_or((radius.unwrap_or(0.0), 0.0));
     if let Some(r) = radius {
         state.0 = r;

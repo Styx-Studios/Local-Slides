@@ -23,12 +23,15 @@ use animation::animation;
 use background::background;
 use comments::{comments, revisions};
 use designer::designer;
+#[cfg(test)]
+pub(crate) use format_shape::alt_text_id;
 use format_shape::format_shape;
 pub(crate) use format_shape::text_transparency_slider;
 #[cfg(test)]
 use format_shape::{fill_transparency_to_apply, solid_fill_transparency_percent};
+#[cfg(test)]
+pub(crate) use smartart::line_id as smartart_line_id;
 use smartart::smartart;
-pub(crate) use smartart::smartart_line_id;
 use thesaurus::thesaurus;
 
 pub fn show(app: &mut SlideApp, ui: &mut Ui) {

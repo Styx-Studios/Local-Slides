@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
+use crate::typed::{Place, Typed};
 use crate::{SlideApp, ViewMode};
 
 /// The status bar: slide counter, proofing language and status message on the left; notes,
@@ -176,6 +177,12 @@ fn notes_lang(s: &localslides_model::Slide) -> Option<String> {
     s.notes.paragraphs.iter().flat_map(|p| &p.runs).find_map(|r| r.props.lang.clone())
 }
 
+/// The field of the notes pane. Each presentation has its own, so that an undo in it never brings the text of
+/// another one.
+pub(crate) fn notes_id(uid: u64) -> egui::Id {
+    egui::Id::unique(("notes_edit", uid))
+}
+
 /// The speaker notes editor under the slide.
 pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -183,10 +190,10 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
     if st.selection.target != localslides_engine::Target::Slides {
         return;
     }
-    let (idx, uid) = (st.selection.slide, st.uid);
+    let (idx, uid, place) = (st.selection.slide, st.uid, Place::in_view(st));
     // Save an edited draft once the field has lost focus or another slide is shown (before
     // anything reloads it), to the slide it was written on.
-    let id = egui::Id::unique("notes_edit");
+    let id = notes_id(uid);
     let focused = crate::widgets::typing_in(ui.ctx(), id);
     if app.notes_buf.2.edited && (!focused || app.notes_buf.0 != uid || app.notes_buf.1 != idx) {
         app.notes_buf.2.edited = false;
@@ -302,9 +309,9 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
                 draft.edited = false;
                 let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
             }
-            if crate::widgets::left_field(&r) && draft.edited {
+            let typed = draft.edited.then(|| Typed { uid, place, command: "slide.notes", params: json!({"body": draft.body}) });
+            if app.field_holds(&r, uid, typed) {
                 draft.edited = false;
-                let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
             }
             app.notes_buf.2 = draft;
         });

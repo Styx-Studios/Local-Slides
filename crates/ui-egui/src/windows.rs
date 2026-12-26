@@ -889,7 +889,7 @@ impl SlideApp {
             return;
         }
         self.focus_window(key);
-        self.settle_before_a_close();
+        self.settle_typed_text();
         let Some(uid) = self.windows.doc_of(key) else {
             // The start screen's empty window: nothing to ask about.
             self.remove_window(key);
@@ -927,7 +927,7 @@ impl SlideApp {
             return;
         }
         // The last window stays open: close its presentation, leaving the start screen.
-        self.settle_before_a_close();
+        self.settle_typed_text();
         let Some(uid) = self.session.active().map(|d| d.uid) else { return };
         if self.session.active().is_some_and(|d| d.is_dirty()) {
             self.ask_to_save("close");
@@ -1051,7 +1051,7 @@ impl egui::Plugin for ViewportInput {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
@@ -1093,6 +1093,9 @@ mod tests {
         /// The viewport infos the test backend hands each viewport's pass.
         static INFOS: std::cell::RefCell<egui::ViewportIdMap<egui::ViewportInfo>> =
             std::cell::RefCell::new(egui::ViewportIdMap::default());
+        /// What the person does in each viewport's next pass, and the field that gets the keyboard as it starts.
+        static INPUT: std::cell::RefCell<egui::ViewportIdMap<(Option<egui::Id>, Vec<egui::Event>)>> =
+            std::cell::RefCell::new(egui::ViewportIdMap::default());
         /// The viewports that ran the window UI in the last frame, in drawing order.
         static DRAWN: std::cell::RefCell<Vec<ViewportId>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -1102,35 +1105,56 @@ mod tests {
         DRAWN.with(|d| d.borrow_mut().push(viewport));
     }
 
+    /// Gives the keyboard to `field` in the next pass of `viewport`, and then the events.
+    pub(crate) fn input(viewport: ViewportId, field: Option<egui::Id>, events: Vec<egui::Event>) {
+        INPUT.with(|i| i.borrow_mut().insert(viewport, (field, events)));
+    }
+
+    fn take_input(viewport: ViewportId) -> (Option<egui::Id>, Vec<egui::Event>) {
+        INPUT.with(|i| i.borrow_mut().remove(&viewport)).unwrap_or_default()
+    }
+
     /// A backend with native viewports, as eframe's: each immediate viewport runs a pass of its
     /// own, with its own input.
-    fn backend() -> egui::Context {
+    pub(crate) fn backend() -> egui::Context {
+        INPUT.with(|i| i.borrow_mut().clear());
         INFOS.with(|i| i.borrow_mut().clear());
         DRAWN.with(|d| d.borrow_mut().clear());
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
         egui::Context::set_immediate_viewport_renderer(|ctx, viewport| {
             let id = viewport.ids.this;
+            let (field, events) = take_input(id);
             let mut raw = egui::RawInput {
                 viewport_id: id,
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                events,
                 ..Default::default()
             };
             raw.viewports = INFOS.with(|i| i.borrow().clone());
             raw.viewports.entry(id).or_default().parent = Some(viewport.ids.parent);
             let mut cb = viewport.viewport_ui_cb;
-            let out = ctx.run_ui(raw, |ui| cb(ui));
+            let out = ctx.run_ui(raw, |ui| {
+                if let Some(field) = field {
+                    ui.memory_mut(|m| m.request_focus(field));
+                }
+                cb(ui);
+            });
             out.drop_without_applying_deltas();
         });
         ctx
     }
 
     /// One frame of the root pass; the immediate viewports run inside it.
-    fn frame(ctx: &egui::Context, app: &mut SlideApp) {
+    pub(crate) fn frame(ctx: &egui::Context, app: &mut SlideApp) {
+        let (field, events) = take_input(ViewportId::ROOT);
         DRAWN.with(|d| d.borrow_mut().clear());
-        let mut raw = egui::RawInput { viewports: INFOS.with(|i| i.borrow().clone()), ..Default::default() };
+        let mut raw = egui::RawInput { viewports: INFOS.with(|i| i.borrow().clone()), events, ..Default::default() };
         raw.viewports.entry(ViewportId::ROOT).or_default();
         let out = ctx.run_ui(raw, |ui| {
+            if let Some(field) = field {
+                ui.memory_mut(|m| m.request_focus(field));
+            }
             app.logic(ui.ctx());
             app.ui(ui);
         });

@@ -1,5 +1,6 @@
 use super::effect_presets;
 use super::{Fill, Icon, ShapeKind, SlideApp, Tokens, Ui, color_button, cref_param, json, run, scheme, theme, vec2, widgets};
+use crate::typed::{Place, Typed};
 
 /// Percent transparency (0 = opaque) of a solid fill, the same number `shape.fill`'s
 /// `transparency` parameter writes as an alpha transform. Anything else (no fill, a
@@ -162,6 +163,11 @@ fn selection_takes_background_fill(app: &SlideApp) -> bool {
     ok
 }
 
+/// The field of the alternative text of a shape, in the pane.
+pub(crate) fn alt_text_id(viewport: egui::ViewportId, uid: u64, shape: u32) -> egui::Id {
+    egui::Id::unique(("alt-text", viewport, uid, shape))
+}
+
 /// Format Shape ▸ Size & Properties: size, rotation, scale, position and alt text.
 fn size_tab(app: &mut SlideApp, ui: &mut Ui, sh: &localslides_model::Shape, x: localslides_model::Xfrm, single: bool, uid: u64) {
     let lock_id = ui.scope_id().with("fmt-lock-aspect");
@@ -249,10 +255,13 @@ fn size_tab(app: &mut SlideApp, ui: &mut Ui, sh: &localslides_model::Shape, x: l
     let id = ui.scope_id().with(("alt", uid, sh.id.0));
     let stored: Option<(String, String)> = ui.data_mut(|d| d.get_temp(id));
     let mut alt = widgets::text_draft(stored, &sh.descr);
-    let r = ui.add(egui::TextEdit::multiline(&mut alt).hint_text(tl!("Alt text")).desired_rows(3).desired_width(f32::INFINITY));
-    if r.lost_focus() && alt != sh.descr {
-        run(app, "shape.altText", json!({"text": alt}));
-    }
+    let edit = egui::TextEdit::multiline(&mut alt).id(alt_text_id(ui.ctx().viewport_id(), uid, sh.id.0)).hint_text(tl!("Alt text"));
+    let r = ui.add(edit.desired_rows(3).desired_width(f32::INFINITY));
+    let typed = app.session.active().filter(|_| alt != sh.descr).map(|d| {
+        let ids: Vec<_> = d.selection.shapes.iter().map(|id| id.0).collect();
+        Typed { uid, place: Place::in_view(d), command: "shape.altText", params: json!({"text": alt, "ids": ids}) }
+    });
+    app.field_holds(&r, uid, typed);
     ui.data_mut(|d| d.insert_temp(id, (sh.descr.clone(), alt)));
 }
 

@@ -59,6 +59,7 @@ mod recovery_ui;
 mod services;
 mod state;
 mod system;
+mod typed;
 mod windows;
 
 pub use app::key_name;
@@ -330,6 +331,8 @@ pub struct SlideApp {
     /// Quit was confirmed (changes saved or discarded): let the window close.
     pub quit_confirmed: bool,
     pub(crate) notes_buf: (u64, usize, notes::Draft),
+    /// The fields of every window that hold text no presentation has yet.
+    held: Vec<typed::Held>,
     /// Faces borrowed from the font database for text the interface fonts can't draw (#101).
     pub ui_fonts: uifonts::UiFonts,
     /// Slide drag in the thumbnail pane or the Slide Sorter: the dragged slides and the drop gap.

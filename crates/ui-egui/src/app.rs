@@ -100,6 +100,7 @@ impl SlideApp {
             closing_progress: crate::closing::Progress::default(),
             replies: HashMap::new(),
             notes_buf: (0, usize::MAX, notes::Draft::default()),
+            held: Vec::new(),
             ui_fonts: uifonts::UiFonts::default(),
             thumb_drag: None,
             selpane: selpane::State::default(),
@@ -188,7 +189,7 @@ impl SlideApp {
     /// File > Exit: quits the app, asking first when a presentation has unsaved changes (the
     /// window's close button asks the same question).
     pub fn request_quit(&mut self) {
-        self.settle_before_a_close();
+        self.settle_typed_text();
         if self.session.documents().iter().any(|d| d.is_dirty()) {
             self.show = None;
             self.ask_to_save("quit");
@@ -274,7 +275,7 @@ impl SlideApp {
         if ctx.input(|i| i.viewport().close_requested()) {
             let last = self.window_count() <= 1;
             if last && !self.quit_confirmed {
-                self.settle_typed_text(ctx);
+                self.settle_typed_text();
             }
             let asking = last && !self.quit_confirmed && self.session.documents().iter().any(|d| d.is_dirty());
             if asking {
@@ -374,6 +375,7 @@ impl SlideApp {
         if self.show.is_some() {
             self.anim_preview = None;
             show::ui(self, ui);
+            self.settle_fields_that_are_gone(&ctx);
             self.perf.frame_ms = now_ms() - t0;
             self.ui_end(&ctx);
             return true;
@@ -457,6 +459,7 @@ impl SlideApp {
             ctx.copy_text(t);
         }
         self.drain_requests();
+        self.settle_fields_that_are_gone(&ctx);
         self.perf.frame_ms = now_ms() - t0;
         self.ui_end(&ctx);
         true

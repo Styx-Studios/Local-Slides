@@ -1,0 +1,272 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+
+use egui::{Event, Key, Modifiers};
+use localslides_engine::Session;
+
+use super::*;
+use crate::windows::tests::{backend, frame, input};
+use crate::{Services, ViewMode, panels, sorter, status};
+
+/// The app with `titles` open, each in a window of its own, drawn. Their slides and shapes have the same ids:
+/// a title, and a SmartArt graphic, which is selected.
+fn windows(titles: &[&str]) -> (egui::Context, SlideApp) {
+    let ctx = backend();
+    let mut app = SlideApp::new(Session::new(), Services::default());
+    app.session.prefs.autocorrect = false;
+    for title in titles {
+        app.run("file.new", json!({})).unwrap();
+        let shape = app.session.active().unwrap().doc.slides[0].shapes[0].id.0;
+        app.run("text.set", json!({"id": shape, "text": title})).unwrap();
+        app.run("insert.smartArt", json!({"kind": "list", "nodes": [{"text": "Node"}, {"text": "Next"}]})).unwrap();
+        saved(&mut app);
+        frame(&ctx, &mut app);
+    }
+    frame(&ctx, &mut app);
+    (ctx, app)
+}
+
+fn saved(app: &mut SlideApp) {
+    let doc = app.session.active_mut().unwrap();
+    doc.saved_doc = doc.doc.clone();
+}
+
+/// The viewport of the window of the `i`th presentation.
+fn viewport(app: &SlideApp, i: usize) -> ViewportId {
+    let uid = app.session.documents()[i].uid;
+    let key = app.windows.keys_in_order().into_iter().find(|key| app.windows.doc_of(*key) == Some(uid)).unwrap();
+    app.windows.viewport_of(key)
+}
+
+/// Types in the field that `field` names, in the window of the `i`th presentation.
+fn type_in(ctx: &egui::Context, app: &mut SlideApp, i: usize, field: Field, text: &str) {
+    let (viewport, doc) = (viewport(app, i), &app.session.documents()[i]);
+    let id = field(viewport, doc);
+    input(viewport, Some(id), Vec::new());
+    frame(ctx, app);
+    frame(ctx, app);
+    input(viewport, None, vec![Event::Text(text.into())]);
+    frame(ctx, app);
+    frame(ctx, app);
+}
+
+type Field = fn(ViewportId, &DocState) -> Id;
+
+const FIELDS: [(&str, fn(&mut SlideApp), Field); 6] = [
+    ("a title in the outline", |app| app.ui.view = ViewMode::Outline, |v, d| sorter::outline_id(v, d.uid, d.doc.slides[0].id, None)),
+    ("notes", |_| {}, |_, d| status::notes_id(d.uid)),
+    ("the notes page", |app| app.ui.view = ViewMode::NotesPage, |_, d| sorter::notes_page_id(d.uid, 0)),
+    ("a line of SmartArt", |app| app.ui.pane = Some("smartart".into()), |v, d| panels::smartart_line_id(v, (d.uid, graphic(d)), 1)),
+    ("alternative text", show_alt_text, |v, d| panels::alt_text_id(v, d.uid, graphic(d))),
+    ("a second line of SmartArt", |app| app.ui.pane = Some("smartart".into()), |v, d| panels::smartart_line_id(v, (d.uid, graphic(d)), 0)),
+];
+
+fn graphic(d: &DocState) -> u32 {
+    d.doc.slides[0].shapes.last().unwrap().id.0
+}
+
+fn show_alt_text(app: &mut SlideApp) {
+    app.ui.pane = Some("format".into());
+    app.ui.format_tab = "size".into();
+}
+
+fn everything(d: &DocState) -> String {
+    serde_json::to_string(&*d.doc).unwrap()
+}
+
+/// Which of `words` are in the copy of each presentation that the end of the session would write.
+fn copied(app: &SlideApp, words: &[&str]) -> Vec<Vec<bool>> {
+    let dir: PathBuf = std::env::temp_dir().join(format!("localslides-typed-windows-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    for work in app.unsaved_work() {
+        localslides_engine::recovery::write(&dir, &work).unwrap();
+    }
+    let mut next = Session::new();
+    localslides_engine::recovery::open(&mut next, &dir).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let copy = |uid| next.documents().iter().find(|d| d.uid == uid).map(everything).unwrap_or_default();
+    app.session.documents().iter().map(|d| words.iter().map(|word| copy(d.uid).contains(word)).collect()).collect()
+}
+
+fn has(app: &SlideApp, words: &[&str]) -> Vec<Vec<bool>> {
+    app.session.documents().iter().map(|d| words.iter().map(|word| everything(d).contains(word)).collect()).collect()
+}
+
+/// Two windows, each with its presentation and text typed in the same field of both: each text is found, and
+/// goes where it was typed alone, whichever window the app is in when it closes or the session ends.
+#[test]
+fn text_typed_in_two_windows_goes_to_the_presentation_of_each() {
+    let words = ["Zyx", "Wvu"];
+    let (none, own) = (vec![vec![false, false]; 2], vec![vec![true, false], vec![false, true]]);
+    let mut wrong = Vec::new();
+    for (what, show, field) in FIELDS {
+        let (ctx, mut app) = windows(&["One", "Two"]);
+        show(&mut app);
+        for (i, word) in words.iter().enumerate() {
+            type_in(&ctx, &mut app, i, field, word);
+        }
+        let (typed, copies) = (has(&app, &words), copied(&app, &words));
+        let holds = app.holds_open_work(&ctx, 0.0);
+        app.request_quit();
+        let closed = has(&app, &words);
+        if typed != none || copies != own || closed != own || !holds {
+            wrong.push(format!("{what}: typed {typed:?}, copied {copies:?}, closed {closed:?}, holds {holds}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The second window of a presentation shows the same fields, and nobody types in them.
+#[test]
+fn another_window_of_the_presentation_leaves_the_typing_alone() {
+    for (what, show, field) in FIELDS {
+        let (ctx, mut app) = windows(&["One"]);
+        show(&mut app);
+        type_in(&ctx, &mut app, 0, field, "Zyx");
+        app.run("view.newWindow", json!({})).unwrap();
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        assert_eq!(app.window_count(), 2);
+        assert_eq!(copied(&app, &["Zyx"]), [[true]], "{what}");
+        assert_eq!(has(&app, &["Zyx"]), [[false]], "{what}");
+    }
+}
+
+/// The field goes away with the text in it: the pane is closed, another view or shape is chosen, a show begins.
+/// The text goes in the presentation, and nothing out of sight holds an update.
+#[test]
+fn text_in_a_field_that_goes_away_goes_in_the_presentation() {
+    type Leave = (&'static str, fn(&mut SlideApp));
+    let ways: [Leave; 5] = [
+        ("the panes closed", |app| {
+            app.ui.pane = None;
+            app.ui.notes = false;
+            app.ui.view = ViewMode::Normal;
+        }),
+        ("the sorter", |app| app.ui.view = ViewMode::Sorter),
+        ("a slide show", |app| app.start_show(0, false)),
+        ("the File tab", |app| app.open_backstage(crate::backstage::Page::Info)),
+        ("another slide", |app| {
+            app.run("slide.new", json!({"layout": "blank"})).unwrap();
+            saved(app);
+            app.ui.view = ViewMode::Normal;
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (what, show, field) in FIELDS {
+        for (way, leave) in ways {
+            let (ctx, mut app) = windows(&["One"]);
+            show(&mut app);
+            type_in(&ctx, &mut app, 0, field, "Zyx");
+            leave(&mut app);
+            let place = |app: &SlideApp| app.session.active().map(|d| (d.selection.slide, d.selection.shapes.clone()));
+            let before = place(&app);
+            frame(&ctx, &mut app);
+            frame(&ctx, &mut app);
+            let there = everything(&app.session.documents()[0]).contains("Zyx");
+            let first = serde_json::to_string(&*app.session.documents()[0].doc.slides[0]).unwrap().contains("Zyx");
+            saved(&mut app);
+            app.show = None;
+            if !there || !first || place(&app) != before || !app.typed_text(app.session.active().unwrap()).is_empty() {
+                wrong.push(format!("{what}, {way}: there {there}, on its slide {first}, in view {before:?} and then {:?}", place(&app)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Alternative text typed for a shape, and then another shape chosen.
+#[test]
+fn alternative_text_goes_to_the_shape_it_was_typed_for() {
+    let (ctx, mut app) = windows(&["One"]);
+    show_alt_text(&mut app);
+    type_in(&ctx, &mut app, 0, |v, d| panels::alt_text_id(v, d.uid, graphic(d)), "Zyx");
+    let title = app.session.active().unwrap().doc.slides[0].shapes[0].id;
+    app.run("selection.select", json!({"id": title.0})).unwrap();
+    frame(&ctx, &mut app);
+    let d = app.session.active().unwrap();
+    assert_eq!((d.shape(title).unwrap().descr.as_str(), d.doc.slides[0].shapes.last().unwrap().descr.as_str()), ("", "Zyx"));
+    assert_eq!(d.selection.shapes, [title]);
+}
+
+/// A click in the title of another slide brings that slide into view before the field that was left knows.
+#[test]
+fn a_title_goes_to_the_slide_it_was_typed_on() {
+    let (ctx, mut app) = windows(&["One"]);
+    app.run("slide.new", json!({"layout": "title"})).unwrap();
+    app.run("slide.go", json!({"index": 0})).unwrap();
+    app.ui.view = ViewMode::Outline;
+    type_in(&ctx, &mut app, 0, |v, d| sorter::outline_id(v, d.uid, d.doc.slides[0].id, None), "Zyx");
+    type_in(&ctx, &mut app, 0, |v, d| sorter::outline_id(v, d.uid, d.doc.slides[1].id, None), "Wvu");
+    let d = app.session.active().unwrap();
+    assert!(d.doc.slides[0].title().contains("Zyx"), "{}", d.doc.slides[0].title());
+    assert_eq!((d.selection.slide, d.doc.slides[1].title()), (1, String::new()));
+    app.settle_typed_text();
+    assert_eq!(app.session.active().unwrap().doc.slides[1].title(), "Wvu");
+}
+
+/// A command deletes the slide while its notes are being typed: they are no other slide's.
+#[test]
+fn text_of_a_slide_that_is_gone_goes_nowhere_else() {
+    let (ctx, mut app) = windows(&["One"]);
+    app.run("slide.new", json!({"layout": "blank"})).unwrap();
+    app.run("slide.go", json!({"index": 0})).unwrap();
+    type_in(&ctx, &mut app, 0, |_, d| status::notes_id(d.uid), "Zyx");
+    app.run("slide.delete", json!({"index": 0})).unwrap();
+    assert_eq!(copied(&app, &["Zyx"]), [[false]]);
+    frame(&ctx, &mut app);
+    frame(&ctx, &mut app);
+    assert_eq!(has(&app, &["Zyx"]), [[false]]);
+}
+
+/// Ctrl+S in the middle of the typing saves what is typed.
+#[test]
+fn a_save_takes_the_text_being_typed() {
+    let file = std::env::temp_dir().join(format!("localslides-typed-save-{}.deckcraft", std::process::id()));
+    for (what, show, field) in FIELDS {
+        for command in [false, true] {
+            let (ctx, mut app) = windows(&["One"]);
+            app.run("file.saveAs", json!({"path": file})).unwrap();
+            show(&mut app);
+            type_in(&ctx, &mut app, 0, field, "Zyx");
+            if command {
+                app.run("file.save", json!({})).unwrap();
+            } else {
+                app.save();
+            }
+            let mut on_disk = Session::new();
+            on_disk.execute("file.open", &json!({"path": file})).unwrap();
+            assert!(everything(on_disk.active().unwrap()).contains("Zyx"), "{what}, by command: {command}");
+            let d = app.session.active().unwrap();
+            assert!(!d.is_dirty() && app.typed_text(d).is_empty(), "{what}");
+        }
+    }
+    std::fs::remove_file(&file).unwrap();
+}
+
+/// The Notes Page turns the pages with these keys, but for a modal over it.
+#[test]
+fn the_notes_page_takes_no_key_under_a_modal() {
+    for (modal, slide) in [(false, 1), (true, 0)] {
+        let (ctx, mut app) = windows(&["One"]);
+        app.run("slide.new", json!({"layout": "blank"})).unwrap();
+        app.run("slide.go", json!({"index": 0})).unwrap();
+        app.ui.view = ViewMode::NotesPage;
+        frame(&ctx, &mut app);
+        let key = Event::Key { key: Key::PageDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        for events in [Vec::new(), Vec::new(), vec![key]] {
+            let raw = egui::RawInput { events, ..Default::default() };
+            let out = ctx.run_ui(raw, |ui| {
+                if modal {
+                    egui::Modal::new(Id::unique("a modal")).show(ui.ctx(), |ui| ui.button("Only this").request_focus());
+                }
+                app.logic(ui.ctx());
+                app.ui(ui);
+            });
+            out.drop_without_applying_deltas();
+        }
+        assert_eq!(app.session.active().unwrap().selection.slide, slide, "modal: {modal}");
+    }
+}

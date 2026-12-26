@@ -1309,7 +1309,7 @@ fn editing_notes_in_the_pane_keeps_their_formatting() {
         SlideApp::new(session, Services::default()),
     );
     harness.run_steps(2);
-    let id = egui::Id::unique("notes_edit");
+    let id = crate::status::notes_id(harness.state().session.active().unwrap().uid);
     let caret = |h: &mut egui_kittest::Harness<'_, SlideApp>, at: usize| {
         let mut st = egui::TextEdit::load_state(&h.ctx, id).unwrap_or_default();
         st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));

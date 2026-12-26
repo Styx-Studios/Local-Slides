@@ -97,14 +97,14 @@ fn a_changed_setting_is_saved_while_the_app_is_open() {
     app.ui.ruler = true;
     // Where the person is in a presentation is no setting.
     app.ui.comment_focus = Some((1, 2));
-    app.ui.smartart_drafts = (3, vec!["typed".into()]);
+    app.ui.smartart_focus = Some(3);
     at(&mut app, 8.0);
     at(&mut app, 8.5);
     assert!(!file.exists(), "neither at the first look nor at every frame");
     at(&mut app, 9.1);
     let ui = saved(&dir, UI_FILE);
     assert_eq!(ui["ruler"], json!(true));
-    assert!(ui.get("commentFocus").is_none() && !ui.to_string().contains("typed"), "{ui}");
+    assert!(ui.get("commentFocus").is_none() && ui.get("smartartFocus").is_none(), "{ui}");
 }
 
 #[test]

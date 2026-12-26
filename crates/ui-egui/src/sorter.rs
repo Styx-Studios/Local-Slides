@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::SlideApp;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Tokens};
+use crate::typed::{Place, Typed};
 use crate::widgets;
 
 /// Sorter-only state. Nothing here is part of the document.
@@ -400,8 +401,9 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(notes_rect));
     // A draft belongs to this document and to the notes it started from (#413): another document,
     // a reorder or an undo that changes them drops it.
-    let id = notes_draft_id(st.uid, idx);
-    let edit_id = egui::Id::unique(("notespage-edit", idx));
+    let (uid, place) = (st.uid, Place::in_view(st));
+    let id = egui::Id::unique(("notespage", ui.ctx().viewport_id(), uid, idx));
+    let edit_id = notes_page_id(uid, idx);
     let focused = widgets::typing_in(child.ctx(), edit_id);
     let notes_of = |app: &SlideApp| app.session.active().and_then(|st| st.doc.slides.get(idx)).map(|s| s.notes.clone()).unwrap_or_default();
     let notes = notes_of(app);
@@ -421,13 +423,13 @@ pub fn notes_page(app: &mut SlideApp, ui: &mut Ui) {
     })
     .response
     .response;
-    if widgets::left_field(&r) && draft.edited {
+    let typed = draft.edited.then(|| Typed { uid, place, command: "slide.notes", params: json!({"body": draft.body}) });
+    if app.field_holds(&r, uid, typed) {
         draft.edited = false;
-        let _ = app.run("slide.notes", json!({"body": draft.body, "index": idx}));
     }
     let base = notes_of(app);
     child.data_mut(|d| d.insert_temp(id, (base, draft)));
-    let nav = ui.input(|i| (i.key_pressed(egui::Key::PageDown), i.key_pressed(egui::Key::PageUp)));
+    let nav = (widgets::key_pressed(ui, egui::Key::PageDown), widgets::key_pressed(ui, egui::Key::PageUp));
     if nav.0 {
         let _ = app.run("slide.next", json!({}));
     }
@@ -444,7 +446,7 @@ pub fn outline_pane(app: &mut SlideApp, ui: &mut Ui) {
         |ui| {
             let Some(st) = app.session.active() else { return };
             let doc = st.doc.clone();
-            let cur = st.selection.slide;
+            let (cur, uid) = (st.selection.slide, st.uid);
             // Only the slides in view (and the current one, whose editor may have the focus) are
             // laid out; the rest take their last measured height (estimated until first shown).
             // Laying out every slide's editors each frame made a 2000-slide outline crawl.
@@ -452,12 +454,12 @@ pub fn outline_pane(app: &mut SlideApp, ui: &mut Ui) {
                 let origin = ui.cursor().top();
                 let margin = 300.0;
                 for (i, s) in doc.slides.iter().enumerate() {
-                    let hid = egui::Id::unique(("ol-height", s.id.0));
+                    let hid = egui::Id::unique(("ol-height", uid, s.id.0));
                     let known: Option<f32> = ui.data(|d| d.get_temp(hid));
                     let h = known.unwrap_or_else(|| outline_estimate(s));
                     let y = ui.cursor().top() - origin;
                     if i == cur || (y + h >= viewport.min.y - margin && y <= viewport.max.y + margin) {
-                        outline_slide(app, ui, &t, i, s, cur);
+                        outline_slide(app, ui, &t, i, s, (uid, cur));
                         let real = ui.cursor().top() - origin - y;
                         ui.data_mut(|d| d.insert_temp(hid, real));
                     } else {
@@ -485,18 +487,15 @@ fn outline_estimate(s: &localslides_model::Slide) -> f32 {
     30.0 + lines as f32 * 19.0
 }
 
-/// One slide in the outline: number, title editor, then its other text.
-/// Where the text typed in the notes of a page, in the Notes Page view, waits for the field to be left.
-pub(crate) fn notes_draft_id(uid: u64, slide: usize) -> egui::Id {
-    egui::Id::unique(("notespage", uid, slide))
+/// The field of the notes in the Notes Page view.
+pub(crate) fn notes_page_id(uid: u64, slide: usize) -> egui::Id {
+    egui::Id::unique(("notespage-edit", uid, slide))
 }
 
-fn title_draft_id(s: &localslides_model::Slide) -> egui::Id {
-    egui::Id::unique(("ol-title", s.id.0))
-}
-
-fn body_draft_id(s: &localslides_model::Slide, sh: &localslides_model::Shape) -> egui::Id {
-    egui::Id::unique(("ol-body", s.id.0, sh.id.0))
+/// The field in the outline for the title of `slide`, or for the text of its shape `shape`. The slides and shapes
+/// of two new presentations have the same ids, and two windows can show the same one.
+pub(crate) fn outline_id(viewport: egui::ViewportId, uid: u64, slide: localslides_model::SlideId, shape: Option<u32>) -> egui::Id {
+    egui::Id::unique(("outline", viewport, uid, slide.0, shape))
 }
 
 /// A text as the outline shows it: a tab for each level of its paragraphs.
@@ -504,76 +503,48 @@ fn outline_text(tb: &localslides_model::text::TextBody) -> String {
     tb.paragraphs.iter().map(|p| format!("{}{}", "\t".repeat(p.level as usize), p.text())).collect::<Vec<_>>().join("\n")
 }
 
-/// The text typed in the outline on the current slide of `d` that no command has put there yet.
-pub(crate) fn outline_drafts(ctx: &egui::Context, d: &localslides_engine::DocState) -> Vec<(String, serde_json::Value)> {
-    let Some(s) = d.current_slide() else { return Vec::new() };
-    let set = |id: u32, text: String| ("text.set".to_string(), json!({"id": id, "text": text}));
-    let mut typed = Vec::new();
-    for sh in &s.shapes {
-        let title = sh.ph_type().is_some_and(|k| k.is_title());
-        let (id, saved) =
-            if title { (title_draft_id(s), s.title()) } else { (body_draft_id(s, sh), sh.text.as_ref().map(outline_text).unwrap_or_default()) };
-        if let Some(text) = ctx.data(|data| data.get_temp::<String>(id)).filter(|text| *text != saved) {
-            typed.push(set(sh.id.0, text));
-            if title {
-                // The first title is the one the outline edits.
-                break;
-            }
-        }
-    }
-    typed
-}
-
-fn outline_slide(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, i: usize, s: &localslides_model::Slide, cur: usize) {
+/// One slide in the outline: number, title editor, then its other text.
+fn outline_slide(app: &mut SlideApp, ui: &mut Ui, t: &Tokens, i: usize, s: &localslides_model::Slide, (uid, cur): (u64, usize)) {
     let title_shape = s.shapes.iter().find(|x| x.ph_type().is_some_and(|k| k.is_title())).map(|x| x.id.0);
+    // To the slide it was typed on: a click in another one's text has brought that into view by the time this
+    // field knows that it was left.
+    let set = |shape: u32, text: &str| Typed { uid, place: Place::slide(s.id), command: "text.set", params: json!({"id": shape, "text": text}) };
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(format!("{}", i + 1)).color(t.text_dim));
         let (r, _) = ui.allocate_exact_size(vec2(14.0, 10.0), Sense::hover());
         ui.painter().rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, if i == cur { t.accent } else { t.text_dim }), egui::StrokeKind::Inside);
-        let id = title_draft_id(s);
-        let cur_title = s.title();
-        let mut v: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_else(|| cur_title.clone()));
+        let id = outline_id(ui.ctx().viewport_id(), uid, s.id, None);
+        let title = s.title();
+        let mut v = app.text_held(ui.ctx(), id).unwrap_or_else(|| title.clone());
         let resp = ui.add(
-            egui::TextEdit::singleline(&mut v).hint_text("Slide title").font(theme::bold(14.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY),
+            egui::TextEdit::singleline(&mut v)
+                .id(id)
+                .hint_text("Slide title")
+                .font(theme::bold(14.0))
+                .frame(egui::Frame::NONE)
+                .desired_width(f32::INFINITY),
         );
         if resp.gained_focus() {
             let _ = app.run("slide.go", json!({"index": i}));
         }
-        if widgets::left_field(&resp)
-            && v != cur_title
-            && let Some(tid) = title_shape
-        {
-            let _ = app.run("text.set", json!({"id": tid, "text": v}));
-        }
-        if !widgets::typing_in(ui.ctx(), resp.id) {
-            ui.data_mut(|d| d.remove::<String>(id));
-        } else {
-            ui.data_mut(|d| d.insert_temp(id, v));
-        }
+        app.field_holds(&resp, uid, title_shape.filter(|_| v != title).map(|shape| set(shape, &v)));
     });
     for sh in s.shapes.iter().filter(|x| !x.ph_type().is_some_and(|k| k.is_title())) {
         let Some(tb) = &sh.text else { continue };
         if tb.is_empty() {
             continue;
         }
-        let id = body_draft_id(s, sh);
-        let cur_text = outline_text(tb);
-        let mut v: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_else(|| cur_text.clone()));
+        let id = outline_id(ui.ctx().viewport_id(), uid, s.id, Some(sh.id.0));
+        let text = outline_text(tb);
+        let mut v = app.text_held(ui.ctx(), id).unwrap_or_else(|| text.clone());
         ui.horizontal(|ui| {
             ui.add_space(36.0);
-            let resp = ui
-                .add(egui::TextEdit::multiline(&mut v).hint_text("Slide text").frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(1));
+            let edit = egui::TextEdit::multiline(&mut v).id(id).hint_text("Slide text").frame(egui::Frame::NONE);
+            let resp = ui.add(edit.desired_width(f32::INFINITY).desired_rows(1));
             if resp.gained_focus() {
                 let _ = app.run("slide.go", json!({"index": i}));
             }
-            if widgets::left_field(&resp) && v != cur_text {
-                let _ = app.run("text.set", json!({"id": sh.id.0, "text": v}));
-            }
-            if !widgets::typing_in(ui.ctx(), resp.id) {
-                ui.data_mut(|d| d.remove::<String>(id));
-            } else {
-                ui.data_mut(|d| d.insert_temp(id, v.clone()));
-            }
+            app.field_holds(&resp, uid, (v != text).then(|| set(sh.id.0, &v)));
         });
     }
     ui.add_space(6.0);

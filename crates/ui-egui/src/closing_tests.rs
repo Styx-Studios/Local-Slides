@@ -98,16 +98,11 @@ fn an_update_waits_for_what_a_close_would_lose() {
             run(app, "text.insert", json!({"text": "a"}));
         }),
         ("notes", |app| {
-            app.notes_buf.0 = app.session.active().unwrap().uid;
-            app.notes_buf.1 = 0;
-            app.notes_buf.2.edited = true;
+            app.type_notes();
         }),
         ("notes in another window", |app| {
-            app.notes_buf.0 = app.session.active().unwrap().uid;
-            app.notes_buf.1 = 0;
-            app.notes_buf.2.edited = true;
+            app.type_notes();
             another_window(app);
-            assert!(!app.notes_buf.2.edited);
         }),
         ("a table", |app| dialog(app, "table")),
         ("an equation", |app| dialog(app, "equation")),
@@ -410,7 +405,11 @@ fn what_is_being_typed_waits_behind_the_update_card() {
             },
             |app| app.session.active().unwrap().doc.slides[0].shapes[0].text.as_ref().map(|t| t.text()),
         ),
-        ("notes", |h| field(h, egui::Id::unique("notes_edit")), |app| app.notes_buf.2.edited.then(|| app.notes_buf.2.text.clone())),
+        (
+            "notes",
+            |h| field(h, crate::status::notes_id(h.state().session.active().unwrap().uid)),
+            |app| app.notes_buf.2.edited.then(|| app.notes_buf.2.text.clone()),
+        ),
         (
             "the name of a shape",
             |h| {

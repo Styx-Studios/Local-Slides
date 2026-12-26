@@ -94,9 +94,6 @@ pub struct UiState {
     /// A Text Pane line to focus once it is drawn (after Enter, Tab or Backspace rebuilt the list).
     #[serde(skip)]
     pub smartart_focus: Option<usize>,
-    /// The Text Pane's line drafts, for the SmartArt group they were read from.
-    #[serde(skip)]
-    pub smartart_drafts: (u32, Vec<String>),
     pub grayscale: bool,
     /// Comment the Review Previous/Next buttons last landed on: `(slide, index)`.
     #[serde(skip)]
@@ -148,7 +145,6 @@ impl Default for UiState {
             format_tab: "fill".into(),
             smartart_row: 0,
             smartart_focus: None,
-            smartart_drafts: (0, vec![]),
             grayscale: false,
             comment_focus: None,
             qat: qat::defaults(),

@@ -283,7 +283,7 @@ fn accepted_no_descriptor_pass_retires_the_settled_tombstone() {
 #[test]
 fn focused_text_field_descriptor_keeps_the_settled_tombstone() {
     let mut h = harness(Session::with_new());
-    let notes = egui::Id::unique("notes_edit");
+    let notes = crate::status::notes_id(h.state().session.active().unwrap().uid);
     h.ctx.memory_mut(|m| m.request_focus(notes));
     h.run_steps(2);
     assert!(h.ctx.memory(|m| m.has_focus(notes)), "the notes TextEdit has focus");
@@ -331,7 +331,7 @@ fn composing_on_a_selected_shape_starts_editing_it() {
 #[test]
 fn korean_composes_in_the_notes_pane() {
     let mut h = harness(Session::with_new());
-    let id = egui::Id::unique("notes_edit");
+    let id = crate::status::notes_id(h.state().session.active().unwrap().uid);
     h.ctx.memory_mut(|m| m.request_focus(id));
     h.run_steps(2);
     assert!(h.ctx.memory(|m| m.has_focus(id)));
@@ -1289,7 +1289,7 @@ fn actual_modal_without_discard_suspends_and_queues_no_token() {
 
     // Force a stock descriptor while the modal stays open. A token queued on the modal pass would
     // be attached to this descriptor by egui; there must be none.
-    let notes = egui::Id::unique("notes_edit");
+    let notes = crate::status::notes_id(h.state().session.active().unwrap().uid);
     h.ctx.memory_mut(|m| m.request_focus(notes));
     h.run_steps(1);
     let stock = h.output().platform_output.ime.as_ref().expect("the notes field publishes its own descriptor");
@@ -1389,7 +1389,7 @@ fn stock_focus_backstage_and_no_editor_routes_preserve_stock_output_and_rearm() 
     let mut h = harness(Session::with_new());
     let r1 = settled_title_reset(&mut h);
     let custom_owner = h.state().ime_target().unwrap().owner;
-    let notes = egui::Id::unique("notes_edit");
+    let notes = crate::status::notes_id(h.state().session.active().unwrap().uid);
     h.ctx.memory_mut(|m| m.request_focus(notes));
     h.run_steps(2);
     let stock = h.output().platform_output.ime.as_ref().expect("the notes field publishes its own IME descriptor");

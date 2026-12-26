@@ -52,7 +52,7 @@ impl<'a> Open<'a> {
         let WindowUi {
             dialog,
             show,
-            // Text typed there is `SlideApp::typed_text`.
+            // Text typed there is `typed`'s.
             backstage: _,
             notes_buf: _,
             // Messages, and what the next click or frame decides.
@@ -115,7 +115,7 @@ impl SlideApp {
         let says = self.ai.progress();
         let working = self.closing_progress.moving(says, now);
         let unsaved = self.session.documents().iter().any(localslides_engine::DocState::is_dirty);
-        let typed = self.session.documents().iter().any(|d| !self.typed_text(ctx, d).is_empty());
+        let typed = self.session.documents().iter().any(|d| !self.typed_text(d).is_empty());
         unsaved || typed || working || self.hands_on(ctx) || self.asking() || self.renaming() || self.reply_at_risk()
     }
 

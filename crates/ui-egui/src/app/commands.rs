@@ -34,6 +34,9 @@ impl SlideApp {
             self.note_recent(path);
             return Ok(json!({"document": self.session.active_index(), "alreadyOpen": true}));
         }
+        if matches!(id, "file.save" | "file.saveAs") {
+            self.settle_typed_text();
+        }
         let before = self.session.active().map(|d| d.uid);
         // Open replaces an untouched blank presentation in the window it was asked from.
         let reuse = if matches!(id, "file.open" | "file.adopt" | "file.openBytes") { self.open_reuse_target() } else { None };
