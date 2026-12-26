@@ -377,17 +377,20 @@ fn korean_composes_in_the_notes_pane() {
 #[test]
 fn a_save_in_the_middle_of_a_composition_keeps_the_composition() {
     let mut h = harness(Session::with_new());
+    let file = std::env::temp_dir().join(format!("localslides-ime-{}.deckcraft", std::process::id()));
+    h.state_mut().run("file.saveAs", serde_json::json!({"path": file})).unwrap();
     let id = crate::status::notes_id(h.state().session.active().unwrap());
     h.ctx.memory_mut(|m| m.request_focus(id));
     h.run_steps(2);
     let notes = |h: &egui_kittest::Harness<'static, SlideApp>| h.state().session.active().unwrap().doc.slides[0].notes_text();
     h.event(preedit("노"));
     h.run_steps(1);
-    h.state_mut().settle_typed_text();
+    let modifiers = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+    h.event(Event::Key { key: egui::Key::S, physical_key: None, pressed: true, repeat: false, modifiers });
+    h.run_steps(3);
+    std::fs::remove_file(&file).unwrap();
     assert_eq!(notes(&h), "노");
-    let doc = h.state_mut().session.active_mut().unwrap();
-    doc.saved_doc = doc.doc.clone();
-    h.run_steps(2);
+    assert!(!h.state().session.active().unwrap().is_dirty());
     h.event(preedit("노트"));
     h.run_steps(1);
     h.event(Event::Ime(ImeEvent::Commit("노트".into())));

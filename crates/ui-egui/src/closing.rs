@@ -155,4 +155,4 @@ impl SlideApp {
 
 #[cfg(test)]
 #[path = "closing_tests.rs"]
-mod tests;
+pub(crate) mod tests;

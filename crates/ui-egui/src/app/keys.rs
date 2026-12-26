@@ -13,6 +13,52 @@ impl SlideApp {
         )
     }
 
+    /// The commands on the presentation as a whole, whose keys work wherever the keyboard is: in a field, on a
+    /// button. This is the whole list. A field has its own Undo, clipboard, Enter and Ctrl+W (which deletes a
+    /// word there), and no command that edits the slide is here. AltGr is Ctrl+Alt, and writes a letter.
+    fn presentation_key(key: egui::Key, m: egui::Modifiers, in_text: bool) -> bool {
+        use egui::Key::*;
+        match (key, m.command, m.shift, m.alt) {
+            // Save and Save As; Open, New and Print; the show from the start and from here.
+            (S, true, _, false) | (O | N | P, true, false, false) | (F5, false, _, false) => true,
+            (W, true, false, false) => !in_text,
+            _ => false,
+        }
+    }
+
+    /// The first of those keys pressed in this frame; one held down does nothing more.
+    fn presentation_key_in(&self, events: &[egui::Event], in_text: bool) -> Option<(egui::Key, egui::Modifiers)> {
+        let pressed = events.iter().find_map(|e| match e {
+            egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if Self::presentation_key(*key, *modifiers, in_text) => {
+                Some((*key, *modifiers))
+            }
+            _ => None,
+        });
+        // The start screen has nothing to save or show, and the File tab covers the slides.
+        pressed.filter(|(key, _)| match key {
+            egui::Key::O | egui::Key::N => true,
+            egui::Key::F5 => self.session.active().is_some() && self.backstage.is_none(),
+            _ => self.session.active().is_some(),
+        })
+    }
+
+    /// Does what [`Self::keyboard`] left for the end of the frame, when the field has the letters of the same
+    /// frame, unless something open over the presentation has the keyboard.
+    pub(super) fn run_presentation_key(&mut self, ctx: &egui::Context, (key, m): (egui::Key, egui::Modifiers)) {
+        let asked = self.dialog.is_some() || self.palette.is_some() || self.ai.dialog.is_some() || self.ai.settings_open;
+        if asked || crate::widgets::modal_open(ctx) || ctx.any_popup_open() {
+            return;
+        }
+        self.settle_typed_text();
+        if key == egui::Key::N {
+            // What went wrong is in the status bar.
+            let _ = self.run("file.new", json!({}));
+        } else {
+            menus::ui_shortcut(self, key, Mods { shift: m.shift, alt: m.alt, cmd: m.command });
+        }
+        ctx.request_repaint();
+    }
+
     /// File-tab navigation and document-free shortcuts, also used on the start screen.
     fn route_backstage_keys(&mut self, events: Vec<egui::Event>) {
         if self.backstage.is_none() {
@@ -47,9 +93,14 @@ impl SlideApp {
         }
     }
 
-    /// Keyboard and clipboard for the slide (when no text field has focus).
-    pub(super) fn keyboard(&mut self, ctx: &egui::Context) {
-        let events = ctx.input(|i| i.events.clone());
+    /// Keyboard and clipboard for the slide (when no text field has focus). Returns the key of the presentation
+    /// pressed while something else has the keyboard, for [`Self::run_presentation_key`].
+    pub(super) fn keyboard(&mut self, ctx: &egui::Context) -> Option<(egui::Key, egui::Modifiers)> {
+        let mut events = ctx.input(|i| i.events.clone());
+        let in_text = ctx.text_edit_focused();
+        let elsewhere = self.presentation_key_in(&events, in_text);
+        // Held down, such a key saves, opens or closes once.
+        events.retain(|e| !matches!(e, egui::Event::Key { key, repeat: true, modifiers, .. } if Self::presentation_key(*key, *modifiers, in_text)));
         let covered = crate::widgets::modal_open(ctx);
         // Ctrl+V with only an image on the clipboard: egui-winit sends no Paste event and swallows the
         // key press, so the release of a V press never seen is the paste. Tracked even while a text
@@ -77,11 +128,12 @@ impl SlideApp {
             // File-tab navigation and document-free shortcuts remain available.
             self.suspend_ime_reset(viewport);
             self.route_ime_controls_only(ctx, &events);
-            if !covered && self.palette.is_none() && self.dialog.as_ref().is_none_or(|d| !d.modal()) && ctx.memory(|m| m.focused().is_none()) {
+            let focused = ctx.memory(|m| m.focused().is_some());
+            if !covered && !focused && self.palette.is_none() && self.dialog.as_ref().is_none_or(|d| !d.modal()) {
                 self.route_backstage_keys(events);
             }
             self.drain_requests();
-            return;
+            return elsewhere.filter(|_| focused);
         }
         let modal = self.dialog.as_ref().is_some_and(|d| d.modal()) || self.palette.is_some() || covered;
         // While slide text is being edited, the text owns the keyboard (#93). Tab and the arrow
@@ -96,19 +148,20 @@ impl SlideApp {
         {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        if ctx.memory(|m| m.focused().is_some()) || modal {
+        let focused = ctx.memory(|m| m.focused().is_some());
+        if focused || modal {
             // A stock field/modal/palette owns input now. Retire the custom fence, then visit
             // controls in raw order; stock text/key events are left for the stock widgets.
             self.suspend_ime_reset(viewport);
             self.route_ime_controls_only(ctx, &events);
-            return;
+            return elsewhere.filter(|_| focused && !modal);
         }
         if self.backstage.is_some() {
             self.suspend_ime_reset(viewport);
             self.route_ime_controls_only(ctx, &events);
             self.route_backstage_keys(events);
             self.drain_requests();
-            return;
+            return None;
         }
         let img = if image_paste { self.services.clipboard_image.as_mut().and_then(|f| f()) } else { None };
         if let Some(png) = img {
@@ -204,6 +257,7 @@ impl SlideApp {
             }
         }
         self.drain_requests();
+        None
     }
 }
 
@@ -250,3 +304,7 @@ fn color_image_png(image: &egui::ColorImage) -> Result<Vec<u8>, String> {
     let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
     Ok(localslides_render::Image { width: w as u32, height: h as u32, pixels: rgba }.to_png())
 }
+
+#[cfg(test)]
+#[path = "keys_tests.rs"]
+mod tests;

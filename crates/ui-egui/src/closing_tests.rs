@@ -292,7 +292,7 @@ fn the_close_of_an_update_still_asks_about_an_unsaved_presentation() {
     assert!(!app.quit_confirmed && app.dialog.as_ref().is_some_and(|d| d.id == "quit"));
 }
 
-fn a_release() -> craft_update::Release {
+pub(crate) fn a_release() -> craft_update::Release {
     // No file of it is for any system: not even an app that forgets to refuse gets to the network or to a
     // file.
     let nothing = craft_update::Asset { name: "nothing.txt".into(), size: 0, url: String::new(), sha256: None };

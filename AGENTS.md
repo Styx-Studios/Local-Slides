@@ -94,6 +94,10 @@ repeatable (multi-root, as in deckcraft). Docs: `docs/mcp.md`.
 - **Under a modal** (the update's card, a dialog) the keyboard is the modal's: what reads keys outside a field asks
   `widgets::key_pressed`, `enter_pressed` or `modal_open`, and `widgets::left_field` tells a field that lost the
   keyboard to a modal from one the person left. New fields, dialogs and shortcuts use them.
+- **With a field or a button focused** the keys are its own, but for those of the presentation as a whole: Save, Save As,
+  Open, New, Print and the show (`presentation_key` in `crates/ui-egui/src/app/keys.rs`, the whole list; Ctrl+W on a
+  button only, as a field deletes a word with it). They run as the frame ends, with the text of the field, once per
+  press, and not under a modal, a dialog, the palette or an open menu.
 - **A text field that gives its text late** (when the person leaves it) says what it holds every time it is drawn, by
   `SlideApp::field_holds` (`crates/ui-egui/src/typed.rs`): the notes, the outline, SmartArt and alternative text do.
   The text then goes in its own presentation, slide and shape whichever window is drawn, when the field is left, when

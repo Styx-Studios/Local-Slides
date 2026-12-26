@@ -380,7 +380,7 @@ impl SlideApp {
             return true;
         }
         self.sync_backstage();
-        self.keyboard(&ctx);
+        let presentation_key = self.keyboard(&ctx);
         if self.windows.shown() != window {
             return false;
         }
@@ -451,6 +451,12 @@ impl SlideApp {
             return false;
         }
         menus::palette(self, &ctx);
+        if let Some(key) = presentation_key {
+            self.run_presentation_key(&ctx, key);
+            if self.windows.shown() != window {
+                return false;
+            }
+        }
         for url in std::mem::take(&mut self.pending_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
