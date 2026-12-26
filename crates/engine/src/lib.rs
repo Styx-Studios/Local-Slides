@@ -490,6 +490,9 @@ pub struct Session {
     depth: u32,
     /// Crash-recovery folder (the app sets it; saving or closing a presentation removes its entry).
     pub recovery_dir: Option<std::path::PathBuf>,
+    /// The entries that `file.recovery.open` has just opened, with the tries each had, for the app to watch
+    /// while it draws them for the first time.
+    pub recovered: Vec<(u64, u32)>,
     /// Media playback state, written by the UI host every frame (empty without a host).
     pub media_status: std::collections::HashMap<ShapeId, MediaStatus>,
     /// Animated GIF pictures paused with `media.gifPlay` (the others play).
@@ -532,6 +535,7 @@ impl Session {
             anim_painter: None,
             depth: 0,
             recovery_dir: None,
+            recovered: Vec::new(),
             media_status: Default::default(),
             gif_paused: Default::default(),
             mac_keys: cfg!(target_os = "macos"),

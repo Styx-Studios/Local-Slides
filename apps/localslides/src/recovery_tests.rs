@@ -196,7 +196,7 @@ fn a_good_copy_survives_starts_that_did_not_end_well() {
 
 /// A panic while one is read: the others open, and this one stays and is told. What ends the process there
 /// has been written down before, against that copy alone. One that can't be read is told too, and one that
-/// another instance took is not.
+/// another instance took meanwhile is not, and keeps the mark it has from there.
 #[test]
 fn a_copy_that_cannot_be_opened_does_not_take_the_start_with_it() {
     let dir = Folder::new("recovery-panic");
@@ -205,11 +205,21 @@ fn a_copy_that_cannot_be_opened_does_not_take_the_start_with_it() {
     }
     let mut app = SlideApp::new(Session::new(), Services::default());
     let mut recovery = Recovery::new(folder(&dir), &mut app);
+    let taken = copies_in(&dir).into_iter().find(|(_, title)| title == "Taken").unwrap().0;
+    let file = |name: String| folder(&dir).join(name);
+    let (other, theirs) = (copies::instance_id() ^ (1 << 40), file(format!("{taken}.opening")));
+    let lock = std::fs::File::create(file(format!("owner-{other}.lock"))).unwrap();
     recovery.reopen_with(&mut app, &|app, root, copy| {
         assert_eq!(marked(&dir), std::slice::from_ref(&copy.title), "this one alone");
         match copy.title.as_str() {
+            // The last one written comes first.
+            "Last" => {
+                lock.try_lock().unwrap();
+                std::fs::write(file(format!("{taken}.json")), json!({"title": "Taken", "owner": other}).to_string()).unwrap();
+                copies::mark(root, taken, 1);
+            }
+            "Taken" => panic!("it is open elsewhere"),
             "Bad" => panic!("a panic of the test"),
-            "Taken" => return Ok(false),
             "Broken" => std::fs::write(&copy.file, "not a presentation").unwrap(),
             _ => {}
         }
@@ -220,6 +230,114 @@ fn a_copy_that_cannot_be_opened_does_not_take_the_start_with_it() {
     recovery.tick(&mut app);
     assert_eq!(told(&mut app), ["Bad", "Broken"]);
     assert_eq!(copies_in(&dir).len(), 5);
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "1");
+    lock.unlock().unwrap();
+}
+
+/// The frames after a start, or after the person asks for the copies, until nothing more comes: `false` when
+/// one of them draws `bad`, which ends the process.
+fn frames(app: &mut SlideApp, recovery: &mut Recovery, bad: &str) -> bool {
+    for _ in 0..500 {
+        let more = recovery.tick(app);
+        if reopened(app).iter().any(|title| title == bad) {
+            return false;
+        }
+        if !more {
+            return true;
+        }
+    }
+    panic!("the frames never end");
+}
+
+/// The computer lost power twice in the first frames, and good copies are blocked with the bad one. The person
+/// asks for them: the good ones come back for good, and the bad one is still counted.
+#[test]
+fn the_person_can_try_the_blocked_copies_again() {
+    let dir = Folder::new("recovery-asked");
+    for title in ["A", "Bad", "C"] {
+        leave_a_copy(&dir, title);
+    }
+    for (uid, _) in copies_in(&dir) {
+        copies::mark(&folder(&dir), uid, TRIES);
+    }
+    for (asks, told_before) in [(1, vec!["A", "Bad", "C"]), (2, vec!["A", "Bad"]), (3, vec!["Bad"])] {
+        let (mut app, mut recovery) = started(&dir);
+        assert!(frames(&mut app, &mut recovery, "Bad"), "the bad one is not opened by itself, {asks}");
+        assert!(marked(&dir).iter().all(|title| told_before.contains(&title.as_str())));
+        let blocked = told(&mut app);
+        assert!(blocked.contains(&"Bad".to_string()) && blocked.iter().all(|title| told_before.contains(&title.as_str())), "{asks}: {blocked:?}");
+        app.run("file.recovery.open", json!({})).unwrap();
+        assert!(!frames(&mut app, &mut recovery, "Bad"), "ask {asks}: they all come, until the bad one");
+    }
+    let (mut app, mut recovery) = started(&dir);
+    assert!(frames(&mut app, &mut recovery, "Bad"));
+    assert_eq!((reopened(&app), told(&mut app)), (vec!["A".to_string(), "C".to_string()], vec!["Bad".to_string()]));
+    let bad = copies::waiting(&app.session, &folder(&dir)).pop().unwrap();
+    assert_eq!((bad.title.as_str(), bad.tries), ("Bad", TRIES + 3));
+}
+
+/// The message about the blocked copies does not name one that has opened.
+#[test]
+fn a_blocked_copy_that_opens_is_told_no_more() {
+    let dir = Folder::new("recovery-asked-good");
+    leave_a_copy(&dir, "Good");
+    copies::mark(&folder(&dir), copies_in(&dir)[0].0, TRIES);
+    let (mut app, mut recovery) = started(&dir);
+    // Before the message had its turn.
+    app.run("file.recovery.open", json!({})).unwrap();
+    assert!(frames(&mut app, &mut recovery, ""));
+    assert_eq!((reopened(&app), app.dialog.is_none()), (vec!["Good".to_string()], true));
+    assert!(marked(&dir).is_empty());
+    drop((app, recovery));
+    assert_eq!(reopened(&started(&dir).0), ["Good"], "as any other from here on");
+}
+
+/// `len` bytes of sound that no compression makes smaller.
+fn noise(len: u32) -> Vec<u8> {
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + len).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    // PCM, mono, 8 kHz, 16 bits.
+    for field in [16, 1 | 1 << 16, 8000, 16000, 2 | 16 << 16] {
+        wav.extend(u32::to_le_bytes(field));
+    }
+    wav.extend(b"data");
+    wav.extend(len.to_le_bytes());
+    let mut last = 1u32;
+    wav.extend((0..len).map(|_| {
+        last ^= last << 13;
+        last ^= last >> 17;
+        last ^= last << 5;
+        last.to_be_bytes()[0]
+    }));
+    wav
+}
+
+/// Writing takes as long as the media is big, and the time is short: the small ones are on the disk first.
+#[test]
+fn the_end_of_the_session_writes_the_small_presentations_first() {
+    let dir = Folder::new("recovery-order");
+    let mut app = SlideApp::new(Session::new(), Services::default());
+    let mut recovery = Recovery::new(folder(&dir), &mut app);
+    let mut order = Vec::new();
+    for (title, media) in [("Small", 0), ("Heavy", 3 << 20), ("Medium", 1 << 20)] {
+        change(&mut app, title);
+        if media > 0 {
+            let wav = localslides_engine::cmd::base64_encode(&noise(media));
+            app.run("insert.audio", json!({"name": "clip.wav", "data": wav})).unwrap();
+        }
+        order.push((media, app.session.active().unwrap().uid));
+    }
+    order.sort_unstable();
+    // Nobody waits: each is looked for as it comes to the disk.
+    let (count, done) = recovery.session_ending(&app);
+    for at in 0..count {
+        assert!(done.recv_timeout(TIME).unwrap());
+        let there = |uid: u64| folder(&dir).join(format!("{uid}.json")).exists();
+        assert!(order[..=at].iter().all(|(_, uid)| there(*uid)), "{at}");
+    }
+    let written = |uid: u64| std::fs::metadata(folder(&dir).join(format!("{uid}.json"))).unwrap().modified().unwrap();
+    assert!(order.windows(2).all(|two| written(two[0].1) <= written(two[1].1)));
 }
 
 /// What was not opened waits for the dialog that is on the screen.

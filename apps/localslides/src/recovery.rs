@@ -10,7 +10,9 @@
 //! it. The copies without one are opened together. A copy that was open when a start ended is a suspect, and
 //! those are opened one at a time, each after the frames of the one before: the next crash is its own doing,
 //! and after [`TRIES`] the copy is left alone. One interrupted start (the computer lost power) blocks
-//! nothing. A copy that is not opened stays on the disk, and the app says which and where.
+//! nothing. A copy that is not opened stays on the disk, and the app says which and where. The person can ask for
+//! it (File ▸ Open ▸ Recover Unsaved Presentations, `file.recovery.open`): something else may have ended the app.
+//! Those come one at a time too, and what each does is counted as before.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -45,11 +47,15 @@ pub struct Recovery {
     left: Vec<(String, PathBuf)>,
 }
 
-/// Opens a copy in the app, and gives back whether it is there: another instance may have it by now.
-type Open<'a> = &'a dyn Fn(&mut SlideApp, &Path, &Waiting) -> Result<bool, String>;
+/// Opens a copy, which this instance has taken, in the app.
+type Open<'a> = &'a dyn Fn(&mut SlideApp, &Path, &Waiting) -> Result<(), String>;
 
-fn open_copy(app: &mut SlideApp, dir: &Path, copy: &Waiting) -> Result<bool, String> {
-    copies::open_entry(&mut app.session, dir, copy.uid).map(|at| at.is_some()).map_err(|e| e.to_string())
+fn open_copy(app: &mut SlideApp, dir: &Path, copy: &Waiting) -> Result<(), String> {
+    match copies::open_entry(&mut app.session, dir, copy.uid) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err("another instance has it".into()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 impl Recovery {
@@ -90,14 +96,17 @@ impl Recovery {
 
     /// Opens one copy, to be watched while it is drawn for the first time.
     fn open(&mut self, app: &mut SlideApp, copy: Waiting, open: Open<'_>) {
+        // Another instance may have it by now, and then the mark is that one's too.
+        if !copies::take(&self.dir, copy.uid) {
+            return;
+        }
         // Before the presentation is read: what ends the process runs nothing after it.
         copies::mark(&self.dir, copy.uid, copy.tries.saturating_add(1));
         let opened = catch_unwind(AssertUnwindSafe(|| open(app, &self.dir, &copy))).unwrap_or_else(|_| Err("internal error".into()));
         // Another copy that ends the app is not this one's doing. The frames that draw it count next.
-        copies::mark(&self.dir, copy.uid, if opened == Ok(true) { copy.tries } else { 0 });
+        copies::mark(&self.dir, copy.uid, if opened.is_ok() { copy.tries } else { 0 });
         match opened {
-            Ok(true) => self.drawing.push((copy.uid, copy.tries)),
-            Ok(false) => {}
+            Ok(()) => self.drawing.push((copy.uid, copy.tries)),
             Err(e) => self.leave(copy, &e),
         }
     }
@@ -108,8 +117,24 @@ impl Recovery {
         self.left.push((copy.title, copy.file));
     }
 
+    /// The person asked for the copies, and the app has just opened `asked`, with the tries each had: they are
+    /// watched as those of the start, and the others that ended the app come after them, the least tried first.
+    fn watch(&mut self, app: &SlideApp, asked: Vec<(u64, u32)>) {
+        self.drawing.extend(asked);
+        self.frames = 0;
+        let waiting = copies::waiting(&app.session, &self.dir);
+        self.left.retain(|(_, file)| waiting.iter().any(|copy| copy.tries == 0 && copy.file == *file));
+        let mut suspects: Vec<_> = waiting.into_iter().filter(|copy| copy.tries > 0).collect();
+        suspects.sort_by_key(|copy| copy.tries);
+        self.suspects = suspects.into();
+    }
+
     /// Called every frame, before it is drawn. Whether the next frame should come by itself.
     pub fn tick(&mut self, app: &mut SlideApp) -> bool {
+        let asked = std::mem::take(&mut app.session.recovered);
+        if !asked.is_empty() {
+            self.watch(app, asked);
+        }
         // All of them at once: the suspects still to be opened may add to it.
         if self.suspects.is_empty() && !self.left.is_empty() && app.tell_unopened_copies(&self.left) {
             self.left.clear();
@@ -144,7 +169,9 @@ impl Recovery {
     /// writes the copies. [`Self::wait`] waits for them. Asks nothing and changes no presentation.
     pub fn session_ending(&mut self, app: &SlideApp) -> (usize, Receiver<bool>) {
         self.got_past_the_copies();
-        let works = app.unsaved_work();
+        let mut works = app.unsaved_work();
+        // One full of video must not keep the others from the disk.
+        works.sort_by_key(Unsaved::weight);
         let (tell, done) = channel();
         let count = works.len();
         for work in works {

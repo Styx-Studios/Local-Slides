@@ -7,7 +7,8 @@
 //! An entry is `<uid>.deckcraft` (the presentation) plus `<uid>.json` (`{"path", "title",
 //! "saved", "owner"}`: the original file, the title, when it was written (Unix seconds) and the
 //! instance that owns it), written last. `<uid>.opening` is there while an entry is opened and drawn
-//! for the first time ([`mark`]): one that ends the app each time is left alone after [`TRIES`].
+//! for the first time ([`mark`]): one that ends the app each time is left alone after [`TRIES`], until the
+//! person asks for it.
 //!
 //! Several instances share the folder. Document uids are unique across processes, each instance
 //! holds a lock on `owner-<instance>.lock` while it runs, and `file.recovery.open` leaves alone
@@ -208,6 +209,12 @@ impl Unsaved {
         })
     }
 
+    /// Roughly how many bytes the copy takes to write: the media, and what a slide without any comes to.
+    pub fn weight(&self) -> usize {
+        let media: usize = self.doc.media.iter().map(|item| item.data.len()).sum();
+        media.saturating_add(self.doc.slides.len().saturating_mul(10_000))
+    }
+
     fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.doc, &other.doc) && self.typed == other.typed && self.path == other.path && self.title == other.title
     }
@@ -380,19 +387,16 @@ pub fn waiting(s: &Session, dir: &Path) -> Vec<Waiting> {
     entries.into_iter().map(|(uid, meta)| Waiting { uid, title: title(&meta), file: files(dir, uid).0, tries: tries(dir, uid) }).collect()
 }
 
-/// Open one entry as an unsaved presentation, and return its index. It stays on disk, now owned by this
-/// instance: the presentation keeps the entry's uid, so the next recovery save replaces the snapshot and
-/// saving or closing it removes it. An error leaves the entry where it is. `None` when another instance
-/// opened it first.
-pub fn open_entry(s: &mut Session, dir: &Path, uid: u64) -> Result<Option<usize>> {
+/// Makes this instance the one that has the entry `uid`, before it is marked or read. `false` when another
+/// running instance has it: two that start together must not both open it.
+pub fn take(dir: &Path, uid: u64) -> bool {
     let me = instance_id();
-    let (doc, meta_path) = files(dir, uid);
-    // Two instances that start together must not both take it.
-    let turn = claiming(dir);
+    let (_, meta_path) = files(dir, uid);
+    let _turn = claiming(dir);
     let mut meta = read_meta(&meta_path);
     let owner = owner_of(uid, &meta);
     if owner != me && owner_alive(dir, owner) {
-        return Ok(None);
+        return false;
     }
     claim_dir(dir);
     if let Some(o) = meta.as_object_mut() {
@@ -401,7 +405,19 @@ pub fn open_entry(s: &mut Session, dir: &Path, uid: u64) -> Result<Option<usize>
     if let Err(e) = write_atomic(&meta_path, meta.to_string().as_bytes()) {
         log::warn!("recovery: {e}");
     }
-    drop(turn);
+    true
+}
+
+/// Open one entry as an unsaved presentation, and return its index. It stays on disk, now owned by this
+/// instance ([`take`]): the presentation keeps the entry's uid, so the next recovery save replaces the snapshot
+/// and saving or closing it removes it. An error leaves the entry where it is. `None` when another instance
+/// has it.
+pub fn open_entry(s: &mut Session, dir: &Path, uid: u64) -> Result<Option<usize>> {
+    if !take(dir, uid) {
+        return Ok(None);
+    }
+    let (doc, meta_path) = files(dir, uid);
+    let meta = read_meta(&meta_path);
     let bytes = read_regular(&doc, MAX_ENTRY_BYTES).ok_or_else(|| EngineError::Other("it can't be read".into()))?;
     let mut d = localslides_format::load(&bytes).map_err(|e| EngineError::Other(e.to_string()))?;
     localslides_format::repair(&mut d);
@@ -431,31 +447,47 @@ fn claiming(dir: &Path) -> Option<File> {
     }
 }
 
-/// Reopen every entry left by an instance that is no longer running as an unsaved presentation
-/// ([`open_entry`]). Entries of a running instance, unreadable entries, those that ended the app
-/// [`TRIES`] times and entries already open here are left alone. Returns the opened documents' indices.
-/// At most [`MAX_REOPEN`] are opened per start, the newest first; the rest wait for the next one.
+/// Reopen the entries left by instances that are no longer running as unsaved presentations ([`open_entry`]):
+/// what the person asks for with File ▸ Open ▸ Recover Unsaved Presentations. The app's own start does it in its
+/// own way, and leaves alone those that ended it [`TRIES`] times.
+///
+/// Here they are tried again, as something else may have ended the app (a driver, the power): the ones with the
+/// fewest tries first, and each alone, so a bad one never takes a good one with it. Only when nothing else opened,
+/// that is: the next call has the next one, unless the app goes on by itself from [`Session::recovered`]. The
+/// tries stay counted until the app has drawn it.
+///
+/// Entries of a running instance, unreadable ones and those already open here are left alone. Returns the opened
+/// documents' indices, at most [`MAX_REOPEN`], the newest first.
 pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
     let mut opened = Vec::new();
-    for entry in waiting(s, dir) {
-        if opened.len() >= MAX_REOPEN {
+    let mut entries = waiting(s, dir);
+    entries.sort_by_key(|entry| entry.tries);
+    for entry in entries {
+        if opened.len() >= MAX_REOPEN || entry.tries > 0 && !opened.is_empty() {
             break;
         }
-        if entry.tries >= TRIES {
+        if !take(dir, entry.uid) {
             continue;
         }
-        mark(dir, entry.uid, entry.tries + 1);
+        mark(dir, entry.uid, entry.tries.saturating_add(1));
         match open_entry(s, dir, entry.uid) {
-            Ok(i) => opened.extend(i),
-            Err(e) => log::warn!("recovery: {} is not opened, and stays there: {e}", entry.file.display()),
+            Ok(i) => {
+                mark(dir, entry.uid, entry.tries);
+                opened.extend(i);
+                s.recovered.push((entry.uid, entry.tries));
+            }
+            Err(e) => {
+                mark(dir, entry.uid, 0);
+                log::warn!("recovery: {} is not opened, and stays there: {e}", entry.file.display());
+            }
         }
-        mark(dir, entry.uid, 0);
     }
     tidy(dir);
     Ok(opened)
 }
 
-/// Delete the lock files of instances that are no longer running, and the files they were still writing.
+/// Delete what instances that are no longer running left without use: their lock files, the files they were still
+/// writing, and what is said of an entry whose presentation somebody deleted.
 pub fn tidy(dir: &Path) {
     let me = instance_id();
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -465,8 +497,14 @@ pub fn tidy(dir: &Path) {
         let lock = name.strip_prefix("owner-").and_then(|n| n.strip_suffix(".lock"));
         // `<uid>.<ext>.<instance>-<count>.tmp`
         let unfinished = name.strip_suffix(".tmp").and_then(|n| n.rsplit('.').next()?.split_once('-')).map(|(owner, _)| owner);
-        let Some(owner) = lock.or(unfinished).and_then(|n| n.parse::<u64>().ok()) else { continue };
-        if owner != me && !owner_alive(dir, owner) {
+        // `<uid>.json`, `<uid>.opening`: the presentation is written before them.
+        let about = name.strip_suffix(".json").or(name.strip_suffix(".opening")).and_then(|uid| uid.parse::<u64>().ok());
+        let alone = about.map(|uid| (uid, files(dir, uid))).filter(|(_, (doc, _))| !doc.exists());
+        let owner = match alone {
+            Some((uid, (_, meta))) => Some(owner_of(uid, &read_meta(&meta))),
+            None => lock.or(unfinished).and_then(|n| n.parse::<u64>().ok()),
+        };
+        if owner.is_some_and(|owner| owner != me && !owner_alive(dir, owner)) {
             remove(&e.path());
         }
     }
@@ -652,6 +690,25 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Whatever stops the writing halfway, the presentation is there and opens: what is said of it comes last, and
+    /// an entry without it is still an entry.
+    #[test]
+    fn the_presentation_is_written_before_what_is_said_of_it() {
+        let dir = temp("recovery-halfway");
+        let s = changed(1);
+        let uid = s.doc().unwrap().uid;
+        let (doc, meta) = files(&dir, uid);
+        // A folder where the metadata goes: the writing stops there.
+        std::fs::create_dir_all(meta.join("x")).unwrap();
+        assert!(save(&s, &dir).is_err());
+        assert!(doc.is_file());
+        std::fs::remove_dir_all(&meta).unwrap();
+        let mut next = Session::new();
+        assert_eq!(open(&mut next, &dir).unwrap().len(), 1);
+        assert_eq!(next.doc().unwrap().uid, uid);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Text that is in a field and in no command yet: in the copy, and not in the presentation.
     #[test]
     fn typed_text_goes_into_the_copy_alone() {
@@ -681,14 +738,81 @@ mod tests {
         for owner in [gone, instance_id()] {
             std::fs::write(dir.join(format!("9.deckcraft.{owner}-3.tmp")), "x").unwrap();
         }
+        // Said of a presentation that somebody deleted.
+        let (deleted, ours) = (gone + 7, instance_id() + 0xFF_FFF0);
+        for uid in [deleted, ours] {
+            std::fs::write(files(&dir, uid).1, json!({"title": "Deleted"}).to_string()).unwrap();
+            mark(&dir, uid, 1);
+        }
         let mut next = Session::new();
         open(&mut next, &dir).unwrap();
         assert_eq!(next.documents().iter().map(|d| d.uid).collect::<Vec<_>>(), [s.documents()[1].uid]);
+        let left = |uid| [files(&dir, uid).1.exists(), opening(&dir, uid).exists()];
+        assert_eq!([left(deleted), left(ours)], [[false; 2], [true; 2]]);
         let mut waits: Vec<_> = waiting(&next, &dir).into_iter().map(|w| (w.uid, w.tries)).collect();
         assert_eq!(waits.pop(), Some((uid, TRIES)));
         assert!(waits.is_empty() && !dir.join(format!("9.deckcraft.{gone}-3.tmp")).exists());
         assert!(dir.join(format!("9.deckcraft.{}-3.tmp", instance_id())).exists(), "still being written");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The person asks for them: the ones that ended the app come too, one in each call, the least tried first,
+    /// and none is forgiven for being read.
+    #[test]
+    fn the_entries_that_ended_the_app_open_one_at_a_time_when_asked() {
+        let dir = temp("recovery-asked");
+        let s = changed(4);
+        save(&s, &dir).unwrap();
+        let uids: Vec<_> = s.documents().iter().map(|d| d.uid).collect();
+        mark(&dir, uids[0], TRIES + 1);
+        mark(&dir, uids[1], TRIES);
+        let mut next = Session::new();
+        let mut call = || {
+            open(&mut next, &dir).unwrap();
+            std::mem::take(&mut next.recovered)
+        };
+        assert_eq!(call(), [(uids[3], 0), (uids[2], 0)]);
+        assert_eq!(call(), [(uids[1], TRIES)]);
+        assert_eq!(call(), [(uids[0], TRIES + 1)]);
+        assert!(call().is_empty());
+        assert_eq!(uids.iter().map(|uid| tries(&dir, *uid)).collect::<Vec<_>>(), [TRIES + 1, TRIES, 0, 0]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The instance that comes second leaves the entry and the note of its tries as the first one has them.
+    #[test]
+    fn an_entry_that_another_instance_took_keeps_its_mark() {
+        let dir = temp("recovery-taken");
+        let s = changed(1);
+        save(&s, &dir).unwrap();
+        let uid = s.doc().unwrap().uid;
+        let before = waiting(&Session::new(), &dir);
+        assert_eq!(before.len(), 1);
+        // Between the look and the opening.
+        let other = instance_id() ^ (1 << 40);
+        let lock = File::create(lock_path(&dir, other)).unwrap();
+        lock.try_lock().unwrap();
+        std::fs::write(files(&dir, uid).1, json!({"owner": other}).to_string()).unwrap();
+        mark(&dir, uid, 1);
+        assert!(!take(&dir, uid));
+        assert!(open_entry(&mut Session::new(), &dir, uid).unwrap().is_none());
+        assert_eq!((tries(&dir, uid), owner_of(uid, &read_meta(&files(&dir, uid).1))), (1, other));
+        lock.unlock().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Text alone is light, whatever the number of presentations; media is what takes time to write.
+    #[test]
+    fn a_presentation_with_media_weighs_more() {
+        let s = changed(2);
+        let mut heavy = Presentation::clone(&s.documents()[0].doc);
+        let id = localslides_model::MediaId(heavy.next_id);
+        let (name, content_type) = ("a.png".to_string(), "image/png".to_string());
+        heavy.media.push(localslides_model::MediaItem { id, name, content_type, data: Arc::new(vec![0; 1 << 20]), link: None });
+        let mut heavy = DocState::new(heavy, None, "Heavy".into());
+        heavy.revision += 1;
+        let weight = |d: &DocState| Unsaved::of(d, vec![("file.properties".into(), json!({}))]).unwrap().weight();
+        assert!(weight(&heavy) > (1 << 20) && weight(&s.documents()[1]) < (1 << 20));
     }
 
     #[test]

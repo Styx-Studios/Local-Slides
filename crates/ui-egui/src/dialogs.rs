@@ -30,7 +30,7 @@ impl Dialog {
 }
 
 /// Above the list of the copies that stayed closed ([`crate::recovery_ui::UNOPENED`]).
-pub(crate) const UNOPENED_TEXT: &str = "Copies of presentations with unsaved changes could not be opened, and are still on this computer. To stop this message, delete the file of each one:";
+pub(crate) const UNOPENED_TEXT: &str = "Copies of presentations with unsaved changes could not be opened, and are still on this computer. To try them again, choose File › Open › Recover Unsaved Presentations. You can also open the file of a copy with File › Open, and delete it once you have what you need from it, which ends this message:";
 
 fn title(id: &str) -> &'static str {
     match id {
