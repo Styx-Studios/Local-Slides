@@ -21,11 +21,18 @@ pub trait Backend {
     fn describe(&self) -> String;
 }
 
+/// How long the app has to answer the token: it does so on a thread of its own, busy or not.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// A running Local Slides app, reached through its loopback control port.
 pub struct Remote {
     addr: String,
     token: String,
-    conn: Option<(BufReader<TcpStream>, TcpStream)>,
+    /// How long the app has to answer the token ([`HANDSHAKE_TIMEOUT`]; shorter in tests).
+    handshake_timeout: Duration,
+    /// The one handle to the socket, to write on too: on Windows every program started meanwhile inherits
+    /// the second that `TcpStream::try_clone` makes, and the app then doesn't see this side close.
+    conn: Option<BufReader<TcpStream>>,
     next_id: u64,
 }
 
@@ -40,7 +47,11 @@ impl Remote {
 
     /// Like [`Remote::connect`] with a token the caller already has.
     pub fn connect_with_token(addr: &str, token: String) -> std::io::Result<Self> {
-        let mut r = Self { addr: addr.to_string(), token, conn: None, next_id: 1 };
+        Self::connect_with_handshake_timeout(addr, token, HANDSHAKE_TIMEOUT)
+    }
+
+    fn connect_with_handshake_timeout(addr: &str, token: String, handshake_timeout: Duration) -> std::io::Result<Self> {
+        let mut r = Self { addr: addr.to_string(), token, handshake_timeout, conn: None, next_id: 1 };
         r.reconnect()?;
         Ok(r)
     }
@@ -65,11 +76,11 @@ impl Remote {
             match TcpStream::connect_timeout(&sa, Duration::from_millis(800)) {
                 Ok(s) => {
                     s.set_nodelay(true).ok();
+                    s.set_read_timeout(Some(self.handshake_timeout))?;
+                    let mut conn = BufReader::new(s);
+                    authenticate(&mut conn, &self.token, self.handshake_timeout)?;
                     // The app answers within 60 s (its own timeout); leave headroom.
-                    s.set_read_timeout(Some(Duration::from_secs(90))).ok();
-                    let read = s.try_clone()?;
-                    let mut conn = (BufReader::new(read), s);
-                    authenticate(&mut conn, &self.token)?;
+                    conn.get_ref().set_read_timeout(Some(Duration::from_secs(90)))?;
                     self.conn = Some(conn);
                     return Ok(());
                 }
@@ -82,10 +93,10 @@ impl Remote {
     /// Write one request line. A failure here means the app never got a complete line, so retrying is safe.
     /// A connection the app has already closed (it restarted since the last call) is replaced before writing.
     fn send(&mut self, line: &str) -> std::io::Result<()> {
-        if self.conn.as_ref().is_none_or(|(reader, writer)| !reader.buffer().is_empty() || is_closed(writer)) {
+        if self.conn.as_ref().is_none_or(|conn| !conn.buffer().is_empty() || is_closed(conn.get_ref())) {
             self.reconnect()?;
         }
-        let Some((_, writer)) = self.conn.as_mut() else {
+        let Some(writer) = self.conn.as_mut().map(BufReader::get_mut) else {
             return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "not connected"));
         };
         writer.write_all(format!("{line}\n").as_bytes())?;
@@ -94,7 +105,7 @@ impl Remote {
 
     /// Read the reply to a request that was already sent.
     fn receive(&mut self, id: u64) -> std::io::Result<Result<Value, String>> {
-        let Some((reader, _)) = self.conn.as_mut() else {
+        let Some(reader) = self.conn.as_mut() else {
             return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, "not connected"));
         };
         let mut reply = Vec::new();
@@ -124,14 +135,20 @@ impl Remote {
     }
 }
 
-/// The handshake every connection starts with: the app closes one that doesn't send the token first.
-fn authenticate(conn: &mut (BufReader<TcpStream>, TcpStream), token: &str) -> std::io::Result<()> {
-    let (reader, writer) = conn;
+/// The handshake every connection starts with: the app closes one that doesn't send the token first. No
+/// answer within `timeout` is its own error, so it doesn't read as nothing listening.
+fn authenticate(reader: &mut BufReader<TcpStream>, token: &str, timeout: Duration) -> std::io::Result<()> {
+    let writer = reader.get_mut();
     writer.write_all(format!("{}\n", crate::control_auth::auth_line(0, token)).as_bytes())?;
     writer.flush()?;
     let mut reply = Vec::new();
     // The reply to the handshake is short; a peer that isn't the app can't make it long.
-    let n = reader.take(64 * 1024).read_until(b'\n', &mut reply)?;
+    let n = reader.take(64 * 1024).read_until(b'\n', &mut reply).map_err(|e| match e.kind() {
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => std::io::Error::other(format!(
+            "the port took the connection but did not answer the token within {timeout:?} (is it a Local Slides control port?)"
+        )),
+        _ => e,
+    })?;
     if n == 0 {
         return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the app closed the connection before answering the token"));
     }
@@ -347,7 +364,7 @@ mod tests {
         let mut remote = connect(&addr);
         assert_eq!(remote.call("document.inspect", json!({})), Ok(json!("first")));
         // Force the stale frame into BufReader, where a socket-only peek cannot see it.
-        assert!(!remote.conn.as_mut().expect("connection").0.fill_buf().expect("buffer").is_empty());
+        assert!(!remote.conn.as_mut().expect("connection").fill_buf().expect("buffer").is_empty());
         let result = remote.call("engine.execute", json!({"command":"slide.new"}));
         let sent_on_stale = peer.join().expect("peer");
         assert_eq!(result, Err("rejected".into()), "only the fresh peer's response counts");
@@ -457,6 +474,67 @@ mod tests {
             let text = err.to_string();
             assert!(text.contains("loopback only") && !text.contains(TOKEN), "{addr}: {text}");
         }
+    }
+
+    /// An app that takes the connection and never answers the token is not reported as absent (the CLI reads
+    /// `TimedOut` as nothing listening).
+    #[test]
+    fn a_silent_app_is_not_reported_as_absent() {
+        use std::io::ErrorKind::{AddrNotAvailable, ConnectionRefused, ConnectionReset, NotFound, TimedOut, WouldBlock};
+        // Nobody accepts: the system takes the connection by itself.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let err = Remote::connect_with_handshake_timeout(&addr, TOKEN.into(), Duration::from_millis(300)).err().expect("no answer");
+        let absent = matches!(err.kind(), ConnectionRefused | TimedOut | WouldBlock | NotFound | AddrNotAvailable | ConnectionReset);
+        assert!(!absent, "{:?}: {err}", err.kind());
+        assert!(err.to_string().contains("did not answer the token within 300ms"), "{err}");
+    }
+
+    /// A program that a test starts and that lives until its standard input closes: this test, run by
+    /// itself again.
+    #[test]
+    fn a_program_that_waits() {
+        if std::env::var_os(WAITS).is_some() {
+            println!("waiting");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+    }
+
+    const WAITS: &str = "LOCALSLIDES_TEST_PROGRAM_WAITS";
+
+    struct Program(std::process::Child);
+
+    impl Drop for Program {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The app sees an authenticated client leave, whatever program started while it was connected.
+    #[test]
+    fn a_program_started_meanwhile_does_not_keep_the_connection_open() {
+        let app = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = app.local_addr().expect("addr").to_string();
+        let client = std::thread::spawn(move || connect(&addr));
+        let (seen, _) = app.accept().expect("accept");
+        seen.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        assert!(handshake(&seen));
+        let client = client.join().expect("client");
+        let mut program = Program(
+            std::process::Command::new(std::env::current_exe().expect("this program"))
+                .args(["--exact", "backend::tests::a_program_that_waits", "--nocapture"])
+                .env(WAITS, "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("start"),
+        );
+        let mut said = BufReader::new(program.0.stdout.take().expect("output")).lines();
+        assert!(said.any(|line| line.is_ok_and(|line| line.contains("waiting"))), "the program did not start");
+        drop(client);
+        assert_eq!((&seen).read(&mut [0; 8]).expect("the program holds the connection"), 0);
+        assert!(program.0.try_wait().expect("status").is_none(), "the program ended before the connection was looked at");
     }
 
     /// The handshake's answer, as a stand-in app sends it, turned into the client's error.

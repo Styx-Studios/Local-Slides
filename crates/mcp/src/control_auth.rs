@@ -3,9 +3,10 @@
 //! Anything on the machine, and a web page that POSTs `text/plain` to `127.0.0.1:<port>`, can
 //! reach a loopback port. So the first line of every connection must be
 //! `{"id":…,"method":"auth","params":{"token":"…"}}`, with the secret the app made at start. The
-//! app keeps it in memory and writes it to a file only the user can read (or the user chooses it
-//! with `LOCALSLIDES_CONTROL_TOKEN` or `--control-token`); [`Remote`](crate::Remote) reads it from
-//! the same places.
+//! app keeps it in memory and writes it to a file in the user's own folder, readable by the user
+//! alone on Unix; Windows gives it the permissions of that folder (or the user chooses the token
+//! with `LOCALSLIDES_CONTROL_TOKEN` or `--control-token`). [`Remote`](crate::Remote) reads it from the
+//! same places.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -71,10 +72,10 @@ pub fn check_first_line(line: &str, token: &str) -> Result<Value, Value> {
     }
 }
 
-/// Where the app writes the token it made for `port`, and where clients look for it: a folder
-/// only the user can open (`$XDG_RUNTIME_DIR/localslides`, else `~/.cache/localslides`; on
-/// Windows `%USERPROFILE%\.localslides`), file `control-<port>.token`. `None` when no such
-/// folder is known.
+/// Where the app writes the token it made for `port`, and where clients look for it: file
+/// `control-<port>.token` in a folder of the user's (`$XDG_RUNTIME_DIR/localslides`, else
+/// `~/.cache/localslides`, which only the user can open; on Windows `%USERPROFILE%\.localslides`,
+/// with the permissions the profile gives it). `None` when no such folder is known.
 pub fn token_path(port: u16) -> Option<PathBuf> {
     token_path_in(port, cfg!(windows), |name: &str| std::env::var_os(name))
 }
@@ -118,9 +119,9 @@ pub fn write_token_file(port: u16, token: &str) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Write `token` to `path`: the folder is made private (mode 0700 on Unix), an older file is
-/// replaced, and the new one is created readable by the user only (mode 0600). On Windows the
-/// folder is in the user's profile, which only the user (and administrators) can read.
+/// Write `token` to the file `path`, replacing an older one. On Unix its folder is made private
+/// (mode 0700) and the file is created readable by the user only (mode 0600); on Windows both have
+/// the permissions they inherit.
 fn write_token_file_at(path: &Path, token: &str) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().ok_or_else(|| std::io::Error::other("token path has no folder"))?;

@@ -443,6 +443,65 @@ fn a_silent_or_slow_peer_is_closed_at_the_auth_deadline() {
     dripping.join().unwrap();
 }
 
+/// A program that a test starts and that lives until its standard input closes: this test, run by itself
+/// again.
+#[test]
+fn a_program_that_waits() {
+    if std::env::var_os(WAITS).is_some() {
+        println!("waiting");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+}
+
+const WAITS: &str = "LOCALSLIDES_TEST_PROGRAM_WAITS";
+
+struct Program(std::process::Child);
+
+impl Program {
+    fn start() -> Self {
+        let mut program = Self(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "control_server::tests::a_program_that_waits", "--nocapture"])
+                .env(WAITS, "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut said = BufReader::new(program.0.stdout.take().unwrap()).lines();
+        assert!(said.any(|line| line.is_ok_and(|line| line.contains("waiting"))), "the program did not start");
+        program
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A program the app starts (the browser, for a link) lives on: a client that authenticated still sees its
+/// connection close.
+#[test]
+fn a_program_started_meanwhile_does_not_keep_the_connection_open() {
+    let (addr, _rx) = server(Limits { idle_timeout: TIME, ..small() });
+    // One handle on this side too.
+    let mut client = BufReader::new(TcpStream::connect(addr).unwrap());
+    client.get_ref().set_read_timeout(Some(TIME)).unwrap();
+    writeln!(client.get_mut(), "{}", control_auth::auth_line(1, TOKEN)).unwrap();
+    assert_eq!(reply(&mut client).unwrap()["ok"], json!(true));
+    let mut program = Program::start();
+    client.get_mut().write_all(b"not a request\n").unwrap();
+    let mut rest = String::new();
+    client.read_to_string(&mut rest).expect("the program holds the connection");
+    assert!(rest.contains("closing the connection"), "{rest}");
+    assert!(program.0.try_wait().unwrap().is_none(), "the program ended before the connection was looked at");
+}
+
+/// Long enough for a busy machine.
+const TIME: Duration = Duration::from_secs(10);
+
 #[test]
 fn a_chosen_token_must_be_long_enough() {
     assert!(make_token(1, Some("short".into())).is_err());

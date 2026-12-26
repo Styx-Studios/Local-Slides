@@ -727,6 +727,20 @@ fn remark(args: &str) -> &str {
 }
 
 fn app(args: &[String]) -> Result<(), String> {
+/// Why the app on `port` could not be reached. Only a port where nobody listens says that there is no app.
+fn no_app(port: &str, e: &std::io::Error) -> String {
+    use std::io::ErrorKind::{AddrNotAvailable, ConnectionRefused, ConnectionReset, NotFound, ResourceBusy, TimedOut};
+    match e.kind() {
+        // Nobody listening: refused, or on Windows a closed port that times out.
+        ConnectionRefused | TimedOut | NotFound | AddrNotAvailable | ConnectionReset => {
+            format!("no Local Slides app on port {port} ({e}); start it with `localslides --control {port}`")
+        }
+        ResourceBusy => format!("the Local Slides app on port {port} is busy, try again ({e})"),
+        // Refused the token, or took the connection and did not answer it.
+        _ => format!("port {port}: {e}"),
+    }
+}
+
     use localslides_mcp::{Backend, Remote};
     let mut port = localslides_mcp::DEFAULT_PORT.to_string();
     let mut method: Option<String> = None;
@@ -748,17 +762,7 @@ fn app(args: &[String]) -> Result<(), String> {
     // as with `mcp --connect`, so the token never leaves this machine.
     let addr = craft_mcp::remote::normalize_addr(&port).map_err(|e| format!("app: {}", e.replacen("--connect", "--port", 1)))?;
     let port = addr.rsplit(':').next().unwrap_or(&addr);
-    let mut r = Remote::connect(&addr).map_err(|e| {
-        use std::io::ErrorKind::{AddrNotAvailable, ConnectionRefused, ConnectionReset, NotFound, ResourceBusy, TimedOut};
-        match e.kind() {
-            // Nobody listening: refused, or on Windows a closed port that times out.
-            ConnectionRefused | TimedOut | NotFound | AddrNotAvailable | ConnectionReset => {
-                format!("no Local Slides app on port {port} ({e}); start it with `localslides --control {port}`")
-            }
-            ResourceBusy => format!("the Local Slides app on port {port} is busy, try again ({e})"),
-            _ => format!("the Local Slides app on port {port}: {e}"),
-        }
-    })?;
+    let mut r = Remote::connect(&addr).map_err(|e| no_app(port, &e))?;
     let parse = |s: Option<&String>| -> Result<Value, String> {
         s.map(|j| serde_json::from_str(j).map_err(|e| format!("bad JSON: {e}"))).transpose().map(|v| v.unwrap_or(json!({})))
     };
@@ -843,6 +847,23 @@ mod tests {
     }
 
     #[test]
+    /// A port that takes the connection and doesn't answer has something on it.
+    #[test]
+    fn only_a_port_where_nobody_listens_has_no_app() {
+        use std::io::{Error, ErrorKind};
+        for kind in [ErrorKind::ConnectionRefused, ErrorKind::TimedOut, ErrorKind::NotFound] {
+            assert!(super::no_app("7990", &kind.into()).starts_with("no Local Slides app on port 7990"), "{kind}");
+        }
+        for (e, says) in [
+            (Error::other("the port took the connection but did not answer the token"), "did not answer"),
+            (Error::new(ErrorKind::ResourceBusy, "busy"), "is busy, try again"),
+            (Error::new(ErrorKind::PermissionDenied, "refused the control token"), "refused the control token"),
+        ] {
+            let said = super::no_app("7990", &e);
+            assert!(said.contains(says) && said.contains("port 7990") && !said.contains("no Local Slides app"), "{said}");
+        }
+    }
+
     fn timing_summary_keeps_median_and_max_from_one_population() {
         let slide_medians = [8.99, 16.565];
         let whole_deck = summarize_ms(vec![17.0, 18.0, 16.0]);

@@ -62,7 +62,8 @@ impl Default for Limits {
 }
 
 /// The secret of this run: the one the user chose (`--control-token`, `LOCALSLIDES_CONTROL_TOKEN`),
-/// else 256 random bits from the operating system, written to a file only the user can read.
+/// else 256 random bits from the operating system, written to a file in the user's own folder
+/// ([`control_auth::write_token_file`]).
 /// Standard error names the file, never the token.
 fn make_token(port: u16, chosen: Option<String>) -> std::io::Result<String> {
     if let Some(t) = chosen.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
@@ -148,9 +149,7 @@ fn refuse(stream: TcpStream, refusing: &Arc<AtomicUsize>, grace: Duration) {
     let slot = Slot(Arc::clone(refusing));
     let spawned = std::thread::Builder::new().name("control-refused".into()).spawn(move || {
         let _slot = slot;
-        if let Ok(read) = stream.try_clone() {
-            close_politely(&stream, &mut BufReader::new(read), grace);
-        }
+        close_politely(&mut BufReader::new(stream), grace);
     });
     if spawned.is_err() {
         log::warn!("control server could not start a thread to close a refused connection");
@@ -244,26 +243,24 @@ fn is_http_request_line(text: &str) -> bool {
 /// unread in the socket, and closing a socket with unread input resets the connection: the reply
 /// already queued for the peer is discarded and it sees only the reset. Sending the FIN first and
 /// then draining, briefly and boundedly, makes the close orderly and the reason survive.
-fn close_politely(out: &TcpStream, reader: &mut BufReader<TcpStream>, grace: Duration) {
-    if out.shutdown(Shutdown::Write).is_err() {
+fn close_politely(conn: &mut BufReader<TcpStream>, grace: Duration) {
+    if conn.get_ref().shutdown(Shutdown::Write).is_err() {
         return;
     }
     // Enough for a pipelined line or two; a peer that keeps talking is dropped at the deadline.
     // The timeout is what is left of the grace before each read, not the whole of it: a peer that
     // sends a byte just before each one expires would otherwise hold this thread, and its slot,
-    // for close to twice as long as the deadline says. The timeout is set on the handle that
-    // reads: on Windows, a read timeout set on one handle of a `try_clone` pair can fail to apply
-    // to reads through the other.
+    // for close to twice as long as the deadline says.
     const MAX_DRAIN: usize = 64 << 10;
     let until = Instant::now() + grace;
     let mut sink = [0u8; 4 << 10];
     let mut drained = 0;
     while drained < MAX_DRAIN {
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() || reader.get_ref().set_read_timeout(Some(left)).is_err() {
+        if left.is_zero() || conn.get_ref().set_read_timeout(Some(left)).is_err() {
             break;
         }
-        match reader.read(&mut sink) {
+        match conn.read(&mut sink) {
             Ok(0) | Err(_) => break,
             Ok(n) => drained += n,
         }
@@ -273,21 +270,21 @@ fn close_politely(out: &TcpStream, reader: &mut BufReader<TcpStream>, grace: Dur
 /// Read the connection's first line (at most [`control_auth::MAX_AUTH_LINE`] bytes, within
 /// `limits.auth_timeout` in all) and check the token. The peer is answered either way; a refused
 /// one is closed. `true` when it may go on.
-fn authenticate(reader: &mut BufReader<TcpStream>, out: &mut TcpStream, token: &str, limits: Limits) -> bool {
+fn authenticate(conn: &mut BufReader<TcpStream>, token: &str, limits: Limits) -> bool {
     let deadline = Instant::now().checked_add(limits.auth_timeout).unwrap_or_else(Instant::now);
     let mut first = Vec::new();
-    let read = read_auth_line(reader, &mut first, deadline);
+    let read = read_auth_line(conn, &mut first, deadline);
     let verdict = match (read, std::str::from_utf8(&first)) {
         (Ok(()), Ok(line)) if line.ends_with('\n') => control_auth::check_first_line(line, token),
         _ => Err(json!({"ok": false, "error": "authentication required"})),
     };
     match verdict {
-        // From here on the idle timeout applies, on the handle that reads (see `read_auth_line`).
-        Ok(reply) => reader.get_ref().set_read_timeout(Some(limits.idle_timeout)).is_ok() && writeln!(out, "{reply}").is_ok(),
+        // From here on the idle timeout applies.
+        Ok(reply) => conn.get_ref().set_read_timeout(Some(limits.idle_timeout)).is_ok() && writeln!(conn.get_mut(), "{reply}").is_ok(),
         Err(reply) => {
             // The connection closes either way; a peer that can't read the reason loses nothing.
-            let _ = writeln!(out, "{reply}");
-            close_politely(out, reader, limits.write_timeout.min(REFUSED_GRACE));
+            let _ = writeln!(conn.get_mut(), "{reply}");
+            close_politely(conn, limits.write_timeout.min(REFUSED_GRACE));
             false
         }
     }
@@ -295,9 +292,7 @@ fn authenticate(reader: &mut BufReader<TcpStream>, out: &mut TcpStream, token: &
 
 /// Read the first line, at most [`control_auth::MAX_AUTH_LINE`] bytes, by `deadline`.
 ///
-/// The timeout goes on the handle the reader reads: on Windows a read timeout set on one handle of
-/// a `try_clone` pair can fail to apply to reads through the other. It is shortened before every
-/// read, so a peer sending one byte at a time can't stretch it.
+/// The timeout is shortened before every read, so a peer sending one byte at a time can't stretch it.
 fn read_auth_line(reader: &mut BufReader<TcpStream>, line: &mut Vec<u8>, deadline: Instant) -> std::io::Result<()> {
     let max = control_auth::MAX_AUTH_LINE;
     while line.len() < max && line.last() != Some(&b'\n') {
@@ -318,22 +313,23 @@ fn read_auth_line(reader: &mut BufReader<TcpStream>, line: &mut Vec<u8>, deadlin
     Ok(())
 }
 
+/// Answers one connection, through one handle to its socket: on Windows every program started meanwhile (a
+/// web page opened from the app) inherits the second that `TcpStream::try_clone` makes, and the client then
+/// doesn't see the connection close. A read timeout set on one of the two may also not hold for the other.
 fn serve(stream: TcpStream, token: &str, tx: &SyncSender<ControlRequest>, ctx: &egui::Context, limits: Limits) {
     if stream.set_read_timeout(Some(limits.idle_timeout)).is_err() || stream.set_write_timeout(Some(limits.write_timeout)).is_err() {
         return;
     }
-    let Ok(read) = stream.try_clone() else { return };
-    let mut out = stream;
-    let mut reader = BufReader::new(read);
-    if !authenticate(&mut reader, &mut out, token, limits) {
+    let mut conn = BufReader::new(stream);
+    if !authenticate(&mut conn, token, limits) {
         return;
     }
     loop {
-        let line = match read_line(&mut reader, limits.max_line) {
+        let line = match read_line(&mut conn, limits.max_line) {
             Line::Text(t) => t,
             Line::TooLong => {
-                let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("request line longer than {} bytes", limits.max_line)}));
-                close_politely(&out, &mut reader, limits.write_timeout);
+                let _ = writeln!(conn.get_mut(), "{}", json!({"ok": false, "error": format!("request line longer than {} bytes", limits.max_line)}));
+                close_politely(&mut conn, limits.write_timeout);
                 break;
             }
             Line::Closed => break,
@@ -344,8 +340,8 @@ fn serve(stream: TcpStream, token: &str, tx: &SyncSender<ControlRequest>, ctx: &
                 // The connection closes either way, but the peer is told why first: see
                 // `close_politely`, without which a peer that had pipelined another line had this
                 // reply reset away and saw nothing.
-                let _ = writeln!(out, "{}", json!({"ok": false, "error": e}));
-                close_politely(&out, &mut reader, limits.write_timeout);
+                let _ = writeln!(conn.get_mut(), "{}", json!({"ok": false, "error": e}));
+                close_politely(&mut conn, limits.write_timeout);
                 break;
             }
             Parsed::Request { id, method, params } => {
@@ -377,7 +373,7 @@ fn serve(stream: TcpStream, token: &str, tx: &SyncSender<ControlRequest>, ctx: &
                 r
             }
         };
-        if let Err(e) = writeln!(out, "{reply}") {
+        if let Err(e) = writeln!(conn.get_mut(), "{reply}") {
             if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
                 log::debug!("control client stopped reading replies; closing");
             }
