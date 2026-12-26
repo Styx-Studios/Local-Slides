@@ -240,7 +240,7 @@ fn what_was_not_opened_is_told_after_the_dialog_on_the_screen() {
 /// `--release` and `--nocapture` measures a big one.
 #[test]
 fn a_big_presentation_is_written_off_the_thread_of_the_interface() {
-    let slides = std::env::var("LOCALSLIDES_RECOVERY_SLIDES").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
+    let slides = std::env::var("LOCALSLIDES_RECOVERY_SLIDES").ok().and_then(|n| n.parse().ok()).unwrap_or(600);
     let dir = Folder::new("recovery-big");
     let mut sample = Session::new();
     localslides_engine::sample::open_sample(&mut sample).unwrap();
@@ -263,7 +263,8 @@ fn a_big_presentation_is_written_off_the_thread_of_the_interface() {
     let start = Instant::now();
     let copies = recovery.session_ending(&app);
     let asked = start.elapsed();
-    assert!(asked < Duration::from_secs(1), "{asked:?}");
+    // Written here, every answer would be there by now.
+    assert_eq!((copies.0, copies.1.try_recv()), (1, Err(std::sync::mpsc::TryRecvError::Empty)), "{asked:?}");
     assert_eq!(Recovery::wait(copies, Instant::now() + TIME * 6), 0);
     let count = app.session.documents()[0].doc.slides.len();
     println!("{count} slides, {shapes} shapes: on the interface's thread {asked:?}; on disk {:?}", start.elapsed());

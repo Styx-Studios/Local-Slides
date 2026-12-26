@@ -485,17 +485,18 @@ impl Drop for Program {
 /// connection close.
 #[test]
 fn a_program_started_meanwhile_does_not_keep_the_connection_open() {
-    let (addr, _rx) = server(Limits { idle_timeout: TIME, ..small() });
+    let (addr, rx) = server(Limits { idle_timeout: TIME, ..small() });
     // One handle on this side too.
     let mut client = BufReader::new(TcpStream::connect(addr).unwrap());
     client.get_ref().set_read_timeout(Some(TIME)).unwrap();
     writeln!(client.get_mut(), "{}", control_auth::auth_line(1, TOKEN)).unwrap();
     assert_eq!(reply(&mut client).unwrap()["ok"], json!(true));
     let mut program = Program::start();
-    client.get_mut().write_all(b"not a request\n").unwrap();
-    let mut rest = String::new();
-    client.read_to_string(&mut rest).expect("the program holds the connection");
-    assert!(rest.contains("closing the connection"), "{rest}");
+    // With the app gone the connection is only dropped: a line refused is told goodbye first, which reaches
+    // the client whatever else holds the socket.
+    drop(rx);
+    client.get_mut().write_all(b"{\"id\":2,\"method\":\"document.inspect\"}\n").unwrap();
+    assert_eq!(client.read(&mut [0; 8]).expect("the program holds the connection"), 0);
     assert!(program.0.try_wait().unwrap().is_none(), "the program ended before the connection was looked at");
 }
 
