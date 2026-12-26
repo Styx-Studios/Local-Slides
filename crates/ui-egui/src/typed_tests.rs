@@ -117,6 +117,29 @@ fn text_typed_in_two_windows_goes_to_the_presentation_of_each() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// One window that shows every presentation in turn: the field of the one that comes has the place of the other's.
+#[test]
+fn a_presentation_shown_in_the_place_of_another_takes_no_text_from_it() {
+    for (what, show, field) in FIELDS {
+        let (ctx, mut app) = windows(&["One"]);
+        app.windows.single();
+        app.run("file.new", json!({})).unwrap();
+        app.run("insert.smartArt", json!({"kind": "list", "nodes": [{"text": "Node"}, {"text": "Next"}]})).unwrap();
+        saved(&mut app);
+        app.session.set_active(0);
+        show(&mut app);
+        frame(&ctx, &mut app);
+        type_in(&ctx, &mut app, 0, field, "Zyx");
+        assert_eq!(copied(&app, &["Zyx"]), [[true], [false]], "{what}");
+        app.session.set_active(1);
+        for _ in 0..3 {
+            frame(&ctx, &mut app);
+        }
+        app.settle_typed_text();
+        assert_eq!(has(&app, &["Zyx"]), [[true], [false]], "{what}");
+    }
+}
+
 /// The second window of a presentation shows the same fields, and nobody types in them.
 #[test]
 fn another_window_of_the_presentation_leaves_the_typing_alone() {
