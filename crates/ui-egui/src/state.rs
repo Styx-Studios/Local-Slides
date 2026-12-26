@@ -89,14 +89,17 @@ pub struct UiState {
     /// Format Shape pane: tab (`fill`, `effects`, `size`, `picture`, `text`).
     pub format_tab: String,
     /// The Text Pane's current SmartArt line (Add Shape, Promote and Demote act on it).
+    #[serde(skip)]
     pub smartart_row: usize,
     /// A Text Pane line to focus once it is drawn (after Enter, Tab or Backspace rebuilt the list).
+    #[serde(skip)]
     pub smartart_focus: Option<usize>,
     /// The Text Pane's line drafts, for the SmartArt group they were read from.
+    #[serde(skip)]
     pub smartart_drafts: (u32, Vec<String>),
     pub grayscale: bool,
     /// Comment the Review Previous/Next buttons last landed on: `(slide, index)`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip)]
     pub comment_focus: Option<(usize, usize)>,
     /// Quick Access Toolbar buttons, left to right.
     pub qat: Vec<qat::QatItem>,
