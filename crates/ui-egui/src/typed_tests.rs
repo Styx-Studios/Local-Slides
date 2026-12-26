@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use egui::{Event, Key, Modifiers};
 use localslides_engine::Session;
@@ -77,8 +78,10 @@ fn everything(d: &DocState) -> String {
 
 /// Which of `words` are in the copy of each presentation that the end of the session would write.
 fn copied(app: &SlideApp, words: &[&str]) -> Vec<Vec<bool>> {
-    let dir: PathBuf = std::env::temp_dir().join(format!("localslides-typed-windows-{}", std::process::id()));
-    std::fs::remove_dir_all(&dir).ok();
+    // A folder for each call: `cargo test` runs the tests of this file at the same time, in one process.
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let dir: PathBuf = std::env::temp_dir().join(format!("localslides-typed-windows-{}-{call}", std::process::id()));
     for work in app.unsaved_work() {
         localslides_engine::recovery::write(&dir, &work).unwrap();
     }
