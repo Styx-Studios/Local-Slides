@@ -581,12 +581,20 @@ pub fn gallery(
     clicked
 }
 
+/// What the number fields work on: the presentation, its slide and the first shape selected. In the id of a
+/// [`spinner`], it keeps a number typed for one from going to another with the same value.
+pub(crate) fn subject(app: &crate::SlideApp) -> Option<(u64, Option<u32>, Option<u32>)> {
+    let d = app.session.active()?;
+    Some((d.uid, d.current_slide().map(|slide| slide.id.0), d.selection.shapes.first().map(|shape| shape.0)))
+}
+
 /// A number field with up/down steppers, named by the visible label of its row. Returns the new
 /// value when committed.
-pub fn spinner(ui: &mut Ui, id: &str, label: &str, value: f64, step: f64, suffix: &str, width: f32) -> Option<f64> {
+pub fn spinner(ui: &mut Ui, id: impl egui::AsIdSalt, label: &str, value: f64, step: f64, suffix: &str, width: f32) -> Option<f64> {
     let t = Tokens::get(ui.ctx());
     let key = ui.scope_id().with(id);
-    // What is typed belongs to the value it was typed over: of another shape, or after an undo, it is dropped.
+    // What is typed belongs to what `id` names (see [`subject`]) and to the value it was typed over: after an undo
+    // of that one it is dropped.
     let over = fmt_num(value, suffix);
     let typed = ui.data_mut(|d| d.get_temp::<(String, String)>(key)).filter(|(was, _)| *was == over);
     let mut text = typed.map_or_else(|| over.clone(), |(_, text)| text);
@@ -878,7 +886,7 @@ mod tests {
         assert_eq!(picked.borrow().iter().count(), 1, "the colour is handed back once");
     }
 
-    /// Another shape is selected, or an undo changes the size, while a number is typed: it is not the new one's.
+    /// An undo changes the size while a number is typed over it.
     #[test]
     fn a_number_typed_over_another_value_is_dropped() {
         let state = (10.0, None);

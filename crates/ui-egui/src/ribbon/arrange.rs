@@ -142,13 +142,13 @@ pub(super) fn size_group(app: &mut SlideApp, ui: &mut Ui) {
             let width = if len == localslides_geom::Unit::Inches { 54.0 } else { 66.0 };
             ui.horizontal(|ui| {
                 ui.label(tl!("Height:"));
-                if let Some(v) = widgets::spinner(ui, "sh", "Height", x.h / ppu, 0.1, suffix, width) {
+                if let Some(v) = widgets::spinner(ui, ("sh", widgets::subject(app)), "Height", x.h / ppu, 0.1, suffix, width) {
                     run(app, "shape.resize", json!({"h": v.max(0.0) * ppu}));
                 }
             });
             ui.horizontal(|ui| {
                 ui.label(tl!("Width: "));
-                if let Some(v) = widgets::spinner(ui, "sw", "Width", x.w / ppu, 0.1, suffix, width) {
+                if let Some(v) = widgets::spinner(ui, ("sw", widgets::subject(app)), "Width", x.w / ppu, 0.1, suffix, width) {
                     run(app, "shape.resize", json!({"w": v.max(0.0) * ppu}));
                 }
             });

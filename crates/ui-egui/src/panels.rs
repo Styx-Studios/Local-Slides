@@ -226,6 +226,45 @@ mod tests {
         assert!(changed.iter().any(|v| (*v - 50.0).abs() < 0.5), "the changed slider shows 50%, got {changed:?}");
     }
 
+    /// A command selects another shape while a number is typed: it is not that one's, though it has the same size.
+    #[test]
+    fn a_number_typed_for_a_shape_goes_to_no_other() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let mut rect = |x: f64| s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 40.0, 144.0, 72.0]})).unwrap()["id"].clone();
+        let (a, b) = (rect(40.0), rect(300.0));
+        let mut app = SlideApp::new(s, Services::default());
+        app.ui.pane = Some("format".into());
+        app.ui.format_tab = "size".into();
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        let mut width_after = |other: bool| {
+            h.state_mut().run("selection.select", json!({"id": a})).unwrap();
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Width value").focus();
+            h.run_steps(3);
+            h.key_press(egui::Key::Home);
+            h.run_steps(3);
+            h.event(egui::Event::Text("1".into()));
+            h.run_steps(2);
+            if other {
+                h.state_mut().run("selection.select", json!({"id": b})).unwrap();
+                h.run_steps(2);
+            }
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            let d = h.state().session.active().unwrap();
+            d.doc.slides[1].shapes.iter().map(|shape| shape.xfrm.map(|x| x.w.round())).collect::<Vec<_>>()
+        };
+        assert_eq!(width_after(true), [Some(144.0), Some(144.0)]);
+        assert_ne!(width_after(false), [Some(144.0), Some(144.0)], "the test types nowhere");
+    }
+
     /// A blank slide with one selected rectangle, its fill set by `fill` (none for an automatic fill),
     /// in Format Shape ▸ Fill.
     fn fill_pane(fill: Option<serde_json::Value>) -> Harness<'static, SlideApp> {

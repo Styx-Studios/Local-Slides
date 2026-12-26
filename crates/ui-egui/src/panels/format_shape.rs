@@ -181,11 +181,12 @@ fn size_tab(app: &mut SlideApp, ui: &mut Ui, sh: &localslides_model::Shape, x: l
     let origin_id = ui.scope_id().with("fmt-origin-center");
     let mut center: bool = single && ui.data_mut(|d| d.get_temp(origin_id).unwrap_or(false));
     let len = app.session.prefs.units;
+    let on = widgets::subject(app);
     let mut fields = |ui: &mut Ui, label: &str, id: &str, v: f64, key: &str, cmd: &str, angle: bool| {
         let (unit, suffix) = if angle { (1.0, "°") } else { (len.points_per_unit(), len.suffix()) };
         ui.horizontal(|ui| {
             ui.add_sized(vec2(90.0, 20.0), egui::Label::new(tl!(label)));
-            if let Some(nv) = widgets::spinner(ui, id, label, v / unit, 0.1, suffix, 70.0) {
+            if let Some(nv) = widgets::spinner(ui, (id, on), label, v / unit, 0.1, suffix, 70.0) {
                 let mut p = json!({key: nv * unit});
                 if cmd == "shape.resize" && locked {
                     p["lockAspect"] = json!(true);
@@ -203,7 +204,7 @@ fn size_tab(app: &mut SlideApp, ui: &mut Ui, sh: &localslides_model::Shape, x: l
             ui.horizontal(|ui| {
                 ui.add_sized(vec2(90.0, 20.0), egui::Label::new(tl!(label)));
                 let pct = if base > 0.0 { cur / base * 100.0 } else { 100.0 };
-                if let Some(nv) = widgets::spinner(ui, id, label, pct, 1.0, "%", 70.0)
+                if let Some(nv) = widgets::spinner(ui, (id, on), label, pct, 1.0, "%", 70.0)
                     && nv > 0.0
                 {
                     let mut p = json!({key: base * nv / 100.0});
@@ -243,7 +244,7 @@ fn size_tab(app: &mut SlideApp, ui: &mut Ui, sh: &localslides_model::Shape, x: l
     let mut pos = |ui: &mut Ui, label: &str, id: &str, v: f64, off: f64, key: &str| {
         ui.horizontal(|ui| {
             ui.add_sized(vec2(90.0, 20.0), egui::Label::new(tl!(label)));
-            if let Some(nv) = widgets::spinner(ui, id, label, v / len.points_per_unit(), 0.1, len.suffix(), 70.0) {
+            if let Some(nv) = widgets::spinner(ui, (id, on), label, v / len.points_per_unit(), 0.1, len.suffix(), 70.0) {
                 run(app, "shape.move", json!({key: nv * len.points_per_unit() - off}));
             }
         });
@@ -320,7 +321,7 @@ pub(super) fn format_shape(app: &mut SlideApp, ui: &mut Ui) {
             ] {
                 ui.horizontal(|ui| {
                     ui.add_sized(vec2(60.0, 20.0), egui::Label::new(tl!(l)));
-                    if let Some(nv) = widgets::spinner(ui, &format!("m{k}"), l, v, 1.0, " pt", 60.0) {
+                    if let Some(nv) = widgets::spinner(ui, (k, widgets::subject(app)), l, v, 1.0, " pt", 60.0) {
                         run(app, "format.margins", json!({k: nv.max(0.0)}));
                     }
                 });
@@ -447,7 +448,8 @@ pub(super) fn format_shape(app: &mut SlideApp, ui: &mut Ui) {
             }
             if let Some(Fill::Gradient(g)) = shown_fill {
                 let sc = scheme(app);
-                if let Some(ng) = crate::fillui::gradient_editor(ui, "shape-grad", g, &sc) {
+                let on = widgets::subject(app);
+                if let Some(ng) = ui.push_id(on, |ui| crate::fillui::gradient_editor(ui, "shape-grad", g, &sc)).inner {
                     run(app, "shape.fill", json!({"gradient": crate::fillui::gradient_json(&ng)}));
                 }
                 let mut rot = g.rotate_with_shape;
@@ -480,7 +482,7 @@ pub(super) fn format_shape(app: &mut SlideApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.label(tl!("Width"));
                 let w = sh.line.as_ref().and_then(|l| l.width).unwrap_or(0.75);
-                if let Some(v) = widgets::spinner(ui, "lw", "Width", w, 0.25, " pt", 60.0) {
+                if let Some(v) = widgets::spinner(ui, ("lw", widgets::subject(app)), "Width", w, 0.25, " pt", 60.0) {
                     run(app, "shape.line", json!({"width": v.max(0.0)}));
                 }
             });

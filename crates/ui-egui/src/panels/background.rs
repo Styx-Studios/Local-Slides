@@ -65,7 +65,8 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         }
         Some(Fill::Gradient(g)) => {
             current = Some(json!({"gradient": crate::fillui::gradient_json(g)}));
-            if let Some(ng) = crate::fillui::gradient_editor(ui, "bg-grad", g, &sc) {
+            let on = widgets::subject(app);
+            if let Some(ng) = ui.push_id(on, |ui| crate::fillui::gradient_editor(ui, "bg-grad", g, &sc)).inner {
                 run(app, "design.background", json!({"gradient": crate::fillui::gradient_json(&ng)}));
             }
         }
@@ -132,7 +133,7 @@ fn picture_background_options(app: &mut SlideApp, ui: &mut Ui, pf: &localslides_
     ] {
         ui.horizontal(|ui| {
             ui.add_sized(vec2(72.0, 20.0), egui::Label::new(tl!(label)));
-            if let Some(v) = widgets::spinner(ui, id, label, value, if scale < 1.0 { 5.0 } else { 1.0 }, suffix, 64.0) {
+            if let Some(v) = widgets::spinner(ui, (id, widgets::subject(app)), label, value, if scale < 1.0 { 5.0 } else { 1.0 }, suffix, 64.0) {
                 let key = match id {
                     "bg-ox" => "offsetX",
                     "bg-oy" => "offsetY",

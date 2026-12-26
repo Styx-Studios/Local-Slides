@@ -175,17 +175,29 @@ pub(super) fn animations(app: &mut SlideApp, ui: &mut Ui) {
             });
             ui.horizontal(|ui| {
                 ui.label(tl!("Duration:"));
-                if let Some(v) =
-                    widgets::spinner(ui, "adur", "Duration", cur.as_ref().map(|c| c.duration_ms as f64 / 1000.0).unwrap_or(0.5), 0.25, "", 46.0)
-                {
+                if let Some(v) = widgets::spinner(
+                    ui,
+                    ("adur", widgets::subject(app)),
+                    "Duration",
+                    cur.as_ref().map(|c| c.duration_ms as f64 / 1000.0).unwrap_or(0.5),
+                    0.25,
+                    "",
+                    46.0,
+                ) {
                     run(app, "animation.timing", json!({"duration": (v.max(0.0) * 1000.0).round() as u64}));
                 }
             });
             ui.horizontal(|ui| {
                 ui.label(tl!("Delay:"));
-                if let Some(v) =
-                    widgets::spinner(ui, "adelay", "Delay", cur.as_ref().map(|c| c.delay_ms as f64 / 1000.0).unwrap_or(0.0), 0.25, "", 46.0)
-                {
+                if let Some(v) = widgets::spinner(
+                    ui,
+                    ("adelay", widgets::subject(app)),
+                    "Delay",
+                    cur.as_ref().map(|c| c.delay_ms as f64 / 1000.0).unwrap_or(0.0),
+                    0.25,
+                    "",
+                    46.0,
+                ) {
                     run(app, "animation.timing", json!({"delay": (v.max(0.0) * 1000.0).round() as u64}));
                 }
             });

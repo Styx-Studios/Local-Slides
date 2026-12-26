@@ -118,7 +118,7 @@ pub(super) fn transitions(app: &mut SlideApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.label(tl!("Duration:"));
                 let d = cur.as_ref().map(|t| t.duration_ms as f64 / 1000.0).unwrap_or(1.0);
-                if let Some(v) = widgets::spinner(ui, "tdur", "Duration", d, 0.25, "", 46.0) {
+                if let Some(v) = widgets::spinner(ui, ("tdur", widgets::subject(app)), "Duration", d, 0.25, "", 46.0) {
                     run(app, "transition.timing", json!({"duration": (v.max(0.0) * 1000.0).round() as u64}));
                 }
             });
@@ -134,7 +134,7 @@ pub(super) fn transitions(app: &mut SlideApp, ui: &mut Ui) {
                 if ui.checkbox(&mut on, tl!("After:")).changed() {
                     run(app, "transition.timing", json!({"after": if on { json!(after.unwrap_or(0)) } else { Value::Null }}));
                 }
-                if let Some(v) = widgets::spinner(ui, "tafter", "After", after.unwrap_or(0) as f64 / 1000.0, 1.0, "", 46.0) {
+                if let Some(v) = widgets::spinner(ui, ("tafter", widgets::subject(app)), "After", after.unwrap_or(0) as f64 / 1000.0, 1.0, "", 46.0) {
                     run(app, "transition.timing", json!({"after": (v.max(0.0) * 1000.0).round() as u64}));
                 }
             });
