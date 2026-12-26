@@ -112,6 +112,14 @@ fn port(value: Option<Arg>) -> Result<u16, String> {
     port.map(NonZeroU16::get).ok_or_else(|| "--control needs a port number from 1 to 65535".into())
 }
 
+/// The port in `LOCALSLIDES_CONTROL_PORT`. A wrong one is refused as the argument is: whoever set it would wait for
+/// a channel that never opens.
+pub fn port_of_environment(value: Option<OsString>) -> Result<Option<u16>, String> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else { return Ok(None) };
+    let port = value.to_str().and_then(|value| value.trim().parse::<NonZeroU16>().ok());
+    port.map(|port| Some(port.get())).ok_or_else(|| "LOCALSLIDES_CONTROL_PORT needs a port number from 1 to 65535".into())
+}
+
 /// The token after `--control-token`, without the spaces around it.
 fn token(value: Option<Arg>) -> Result<String, String> {
     let token = value.and_then(|(value, _)| Some(value.to_str()?.trim().to_owned()));
@@ -123,6 +131,15 @@ mod tests {
     use super::*;
 
     const TOKEN: &str = "0123456789abcdef";
+
+    #[test]
+    fn a_wrong_port_in_the_environment_is_refused() {
+        let read = |value: &str| port_of_environment(Some(value.into()));
+        assert_eq!((port_of_environment(None), read(""), read(" 7979 ")), (Ok(None), Ok(None), Ok(Some(7979))));
+        for wrong in ["0", "65536", "-1", "port", " "] {
+            assert!(read(wrong).unwrap_err().contains("LOCALSLIDES_CONTROL_PORT"), "{wrong:?}");
+        }
+    }
 
     fn asked(args: &[&str]) -> Asked {
         read(args.iter().map(OsString::from))

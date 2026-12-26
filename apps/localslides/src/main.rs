@@ -29,7 +29,7 @@ mod recovery;
 #[cfg(test)]
 mod test_temp;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -128,11 +128,18 @@ fn config_dir() -> Option<std::path::PathBuf> {
     }
 }
 
-fn load_settings(app: &mut SlideApp) -> Option<Store> {
-    if std::env::var_os("LOCALSLIDES_NO_PREFS").is_some() {
-        return None;
-    }
-    Some(Store::load(&config_dir()?, &mut app.ui, &mut app.session.prefs))
+/// Brings back the settings in the folder `settings`, and the presentations that a previous run left unsaved in
+/// `copies`, which AutoRecover keeps current from here on.
+fn bring_back(app: &mut SlideApp, settings: Option<&Path>, copies: Option<PathBuf>) -> (Option<Store>, Option<Recovery>) {
+    let store = settings.map(|dir| Store::load(dir, &mut app.ui, &mut app.session.prefs));
+    // There is no frame yet to do it, and what is said of the copies is in the person's language.
+    i18n::apply(&app.ui.language);
+    let recovery = copies.map(|dir| {
+        let mut recovery = Recovery::new(dir, app);
+        recovery.reopen(app);
+        recovery
+    });
+    (store, recovery)
 }
 
 fn services() -> Services {
@@ -242,15 +249,11 @@ fn open_non_unicode(app: &mut SlideApp, path: &Path) -> Result<(), String> {
 fn create(request: &args::Request) -> (SlideApp, Option<Store>, Option<Recovery>) {
     let mut app = SlideApp::new(Session::new(), services());
     app.use_system();
-    let settings = load_settings(&mut app);
+    let wanted = |name: &str| std::env::var_os(name).is_none();
+    let preferences = config_dir().filter(|_| wanted("LOCALSLIDES_NO_PREFS"));
+    let copies = localslides_engine::recovery::default_dir().filter(|_| wanted("LOCALSLIDES_NO_RECOVERY"));
+    let (settings, recovery) = bring_back(&mut app, preferences.as_deref(), copies);
     app.enable_update_checks();
-    // AutoRecover: reopen what a previous run left unsaved, then keep it current.
-    let dir = if std::env::var_os("LOCALSLIDES_NO_RECOVERY").is_none() { localslides_engine::recovery::default_dir() } else { None };
-    let recovery = dir.map(|dir| {
-        let mut recovery = Recovery::new(dir, &mut app);
-        recovery.reopen(&mut app);
-        recovery
-    });
     app.integrated_titlebar = cfg!(target_os = "macos");
     if request.sample
         && let Err(e) = localslides_engine::sample::open_sample(&mut app.session)
@@ -290,17 +293,15 @@ fn main() -> ExitCode {
         args::Asked::Help => return print_and_exit(USAGE),
         args::Asked::Refused(why) => return fail(&why, 2),
     };
+    if request.control_port.is_none() {
+        match args::port_of_environment(std::env::var_os("LOCALSLIDES_CONTROL_PORT")) {
+            Ok(port) => request.control_port = port,
+            Err(why) => return fail(&why, 2),
+        }
+    }
     // So every start-up record (and the engine's panic hook, installed with the first Session) is
     // captured (`logging`): kept until the file opens.
     let logger = logging::install();
-    if request.control_port.is_none()
-        && let Ok(port) = std::env::var("LOCALSLIDES_CONTROL_PORT")
-    {
-        request.control_port = port.trim().parse::<std::num::NonZeroU16>().ok().map(std::num::NonZeroU16::get);
-        if request.control_port.is_none() {
-            log::warn!("LOCALSLIDES_CONTROL_PORT is not a port number from 1 to 65535: no control channel");
-        }
-    }
     let control_port = request.control_port;
     let control_token = request.control_token.take().or_else(|| std::env::var("LOCALSLIDES_CONTROL_TOKEN").ok());
     log::info!("Local Slides {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
@@ -420,6 +421,25 @@ mod tests {
         desktop.app.run("file.close", serde_json::json!({"discard": true})).unwrap();
         eframe::App::on_exit(&mut desktop);
         assert_eq!(copies(), 0);
+    }
+
+    /// The start says how many presentations came back before any frame is drawn.
+    #[test]
+    fn what_the_start_says_is_in_the_language_of_the_settings() {
+        let dir = test_temp::Folder::new("start-language");
+        let copies = dir.path().join("Recovery");
+        let mut before = Session::with_new();
+        before.execute("slide.new", &serde_json::json!({"layout": "blank"})).unwrap();
+        localslides_engine::recovery::save(&before, &copies).unwrap();
+        std::fs::write(dir.path().join("ui.json"), r#"{"language": "pt-br"}"#).unwrap();
+        let mut app = SlideApp::new(Session::new(), Services::default());
+        i18n::apply("en");
+        let (store, recovery) = bring_back(&mut app, Some(dir.path()), Some(copies));
+        assert!(store.is_some() && recovery.is_some() && app.ui.language == "pt-br");
+        let said = app.status.take().unwrap().0;
+        assert_eq!(said, i18n::tr("Recovered 1 unsaved presentation from the last session"));
+        i18n::apply("en");
+        assert_ne!(said, i18n::tr("Recovered 1 unsaved presentation from the last session"));
     }
 
     /// #279: on macOS the process ends inside `on_exit`, before eframe would tear the window down.
