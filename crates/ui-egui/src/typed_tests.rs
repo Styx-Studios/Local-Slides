@@ -200,6 +200,22 @@ fn text_in_a_field_that_goes_away_goes_in_the_presentation() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A command (the assistant's, another program's) changes one line while the person types in another.
+#[test]
+fn a_line_changed_by_a_command_stays_while_another_is_typed() {
+    let (ctx, mut app) = windows(&["One"]);
+    app.ui.pane = Some("smartart".into());
+    type_in(&ctx, &mut app, 0, |v, d| panels::smartart_line_id(v, (d.uid, graphic(d)), 1), "Zyx");
+    app.run("smartArt.setNodes", json!({"index": 0, "text": "Changed"})).unwrap();
+    for _ in 0..3 {
+        frame(&ctx, &mut app);
+    }
+    app.settle_typed_text();
+    let nodes = localslides_engine::cmd::smartart::selected(app.session.active().unwrap()).unwrap().1.nodes;
+    assert_eq!(nodes[0].text, "Changed");
+    assert!(nodes[1].text.contains("Zyx") && nodes[1].text.contains("Next"), "{}", nodes[1].text);
+}
+
 /// Alternative text typed for a shape, and then another shape chosen.
 #[test]
 fn alternative_text_goes_to_the_shape_it_was_typed_for() {
