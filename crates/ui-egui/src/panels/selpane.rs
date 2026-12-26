@@ -355,6 +355,10 @@ fn keys(app: &mut SlideApp, ui: &Ui, rows: &[Row], selected: &[u32], focused: u3
             i.key_pressed(egui::Key::Escape),
         )
     });
+    if crate::widgets::modal_open(ui.ctx()) {
+        // The keys are the modal's.
+        return;
+    }
     let cur = selected.last().and_then(|id| rows.iter().position(|r| r.id == *id));
     let to = if up {
         Some(cur.map(|c| c.saturating_sub(1)).unwrap_or(0))
