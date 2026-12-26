@@ -94,13 +94,24 @@ repeatable (multi-root, as in deckcraft). Docs: `docs/mcp.md`.
 - **Under a modal** (the update's card, a dialog) the keyboard is the modal's: what reads keys outside a field asks
   `widgets::key_pressed`, `enter_pressed` or `modal_open`, and `widgets::left_field` tells a field that lost the
   keyboard to a modal from one the person left. New fields, dialogs and shortcuts use them.
+- **A text field that gives its text late** (when the person leaves it) says what it holds every time it is drawn, by
+  `SlideApp::field_holds` (`crates/ui-egui/src/typed.rs`): the notes, the outline, SmartArt and alternative text do. The
+  text then goes in its own presentation, slide and shape whichever window is drawn, when the field is left, when it
+  is no longer drawn, and before a save or a close; and AutoRecover's copy of the end of the session has it. An id kept
+  in egui for a slide or a shape has the presentation's `uid` in it: two new presentations have the same slide ids.
 - **The question about saving** is opened by `ask_to_save` alone, which puts the update's offer away: it is drawn over all.
 - **The end of the Windows session** asks nothing and writes no file of the person's: `apps/localslides/src/recovery.rs`
   writes an AutoRecover copy of every unsaved presentation of every window, on a thread, and waits 1.5 seconds at most
-  in each of the two phases. Text still in a field (notes, outline, SmartArt, properties) goes into the copy alone. The
-  next start opens the copies as unsaved presentations, one that ended the app twice stays closed and a message says
-  where it is. A lock tells the copies of a running app from those of one that ended, and nobody deletes another's.
-  Not in a copy: what is typed in a dialog, a name or a reply to a comment, and the undo history.
+  in each of the two phases, the light presentations first. Text still in a field (notes, outline, SmartArt,
+  alternative text, properties) goes into the copy alone. The next start opens the copies as unsaved presentations. One
+  that ended the app twice stays closed, and a message says where it is; File > Open > Recover Unsaved Presentations
+  (`file.recovery.open`) tries those again, one at a time, and still counts the tries. A lock tells the copies of a
+  running app from those of one that ended, and nobody deletes another's.
+  Not in a copy: what is typed in a dialog, a name or a reply to a comment, a number typed in a field with steppers
+  (`widgets::spinner`: size, position, spacing) before Enter or a click elsewhere, a colour code before Enter, and the
+  undo history.
+  A quit loses such a number too, and Ctrl+S saves without it. The copies that AutoRecover writes by the clock don't have
+  the text still in a field: only the one of the end of the session does.
   `LOCALSLIDES_NO_RECOVERY` turns all of it off.
 
 ## Build
