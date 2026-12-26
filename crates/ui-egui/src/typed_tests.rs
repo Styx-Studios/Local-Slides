@@ -268,6 +268,82 @@ fn undo(ctx: &egui::Context, app: &mut SlideApp) {
     }
 }
 
+fn redo(ctx: &egui::Context, app: &mut SlideApp) {
+    app.run("edit.redo", json!({})).unwrap();
+    for _ in 0..3 {
+        frame(ctx, app);
+    }
+}
+
+/// Typed, saved, and typed on in the same field: the first undo takes what came after the save alone, and the
+/// redos bring back both. An undo with nothing being typed is one step.
+#[test]
+fn an_undo_takes_what_is_being_typed_and_a_redo_brings_it_back() {
+    let mut wrong = Vec::new();
+    for (what, show, field) in FIELDS {
+        let (ctx, mut app) = windows(&["One"]);
+        show(&mut app);
+        type_in(&ctx, &mut app, 0, field, "Zyx");
+        app.settle_typed_text();
+        saved(&mut app);
+        frame(&ctx, &mut app);
+        type_in(&ctx, &mut app, 0, field, "Wvu");
+        let mut seen = Vec::new();
+        for step in [undo, undo, redo, redo] {
+            assert!(crate::ribbon::enabled(&app, if seen.len() < 2 { "edit.undo" } else { "edit.redo" }), "{what}");
+            step(&ctx, &mut app);
+            seen.push(has(&app, &["Zyx", "Wvu"])[0].clone());
+        }
+        if seen != [[true, false], [false, false], [true, false], [true, true]] {
+            wrong.push(format!("{what}: {seen:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Text typed after an undo is an edit like any other: it stays, and there is nothing more to redo.
+#[test]
+fn a_redo_takes_no_text_being_typed() {
+    for (what, show, field) in FIELDS {
+        let (ctx, mut app) = windows(&["One"]);
+        show(&mut app);
+        type_in(&ctx, &mut app, 0, field, "Zyx");
+        undo(&ctx, &mut app);
+        type_in(&ctx, &mut app, 0, field, "Wvu");
+        app.run("edit.redo", json!({})).unwrap_err();
+        frame(&ctx, &mut app);
+        assert_eq!(has(&app, &["Zyx", "Wvu"]), [[false, true]], "{what}");
+    }
+}
+
+/// Undo is there for text that is only in its field, with nothing before it.
+#[test]
+fn an_undo_is_offered_for_text_being_typed() {
+    let (ctx, mut app) = windows(&["One"]);
+    app.session.active_mut().unwrap().history.undo.clear();
+    assert!(!crate::ribbon::enabled(&app, "edit.undo"));
+    type_in(&ctx, &mut app, 0, FIELDS[1].2, "Zyx");
+    assert!(crate::ribbon::enabled(&app, "edit.undo"));
+    undo(&ctx, &mut app);
+    assert_eq!(has(&app, &["Zyx"]), [[false]]);
+}
+
+/// A title that a file gives no text body at all takes text as an empty one does.
+#[test]
+fn a_title_without_a_text_body_takes_text() {
+    let (ctx, mut app) = windows(&["One"]);
+    let d = app.session.active_mut().unwrap();
+    let slide = &mut std::sync::Arc::make_mut(&mut d.doc).slides[0];
+    std::sync::Arc::make_mut(slide).shapes[0].text = None;
+    app.ui.view = ViewMode::Outline;
+    for text in ["Z", "y", "x"] {
+        type_in(&ctx, &mut app, 0, FIELDS[0].2, text);
+    }
+    assert_eq!(app.held_text().as_deref(), Some("Zyx"));
+    app.settle_typed_text();
+    assert_eq!(app.session.active().unwrap().doc.slides[0].title(), "Zyx");
+}
+
 /// The field goes away, the text goes in the presentation, and an undo takes it out: the field that comes back
 /// doesn't have it, nor puts it there again.
 #[test]
@@ -333,8 +409,9 @@ fn text_undone_does_not_come_back_with_its_field() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// An undo takes away what the text is being typed in (the slide, the line, the shape): the text goes with it,
-/// and what has its place now keeps its own.
+/// An undo takes away what the text is being typed in (the slide, the line, the shape), and what has its place now
+/// keeps its own. The person's undo takes the text first, and what it was typed in the next time; one that the app
+/// did not see coming takes both, as the text has nowhere to go.
 #[test]
 fn text_typed_in_something_undone_goes_to_nothing_else() {
     fn slide(app: &mut SlideApp) {
@@ -360,7 +437,7 @@ fn text_typed_in_something_undone_goes_to_nothing_else() {
         ("alternative text", shape, FIELDS[4].1, FIELDS[4].2),
     ];
     let mut wrong = Vec::new();
-    for (what, make, show, field) in made {
+    for ((what, make, show, field), seen) in made.into_iter().flat_map(|made| [(made, true), (made, false)]) {
         let (ctx, mut app) = windows(&["One"]);
         let kept = {
             // What there is without the last thing made.
@@ -376,14 +453,37 @@ fn text_typed_in_something_undone_goes_to_nothing_else() {
         } else {
             app.run("slide.go", json!({"index": 1})).unwrap();
         }
+        let made = everything(app.session.active().unwrap());
         show(&mut app);
         type_in(&ctx, &mut app, 0, field, "Zyx");
         assert_eq!(copied(&app, &["Zyx"]), [[true]], "{what}: the test types nowhere");
-        undo(&ctx, &mut app);
-        app.settle_typed_text();
-        let now = everything(app.session.active().unwrap());
-        if now != kept {
-            wrong.push(format!("{what}: typed text there: {}", now.contains("Zyx")));
+        let now = |app: &mut SlideApp| {
+            app.settle_typed_text();
+            everything(app.session.active().unwrap())
+        };
+        if seen {
+            undo(&ctx, &mut app);
+            if now(&mut app) != made {
+                wrong.push(format!("{what}: the first undo takes more than the text, or leaves it"));
+            }
+            undo(&ctx, &mut app);
+        } else {
+            app.session.execute("edit.undo", &json!({})).unwrap();
+            for _ in 0..3 {
+                frame(&ctx, &mut app);
+            }
+        }
+        let left = now(&mut app);
+        if left != kept {
+            wrong.push(format!("{what}, seen {seen}: typed text there: {}", left.contains("Zyx")));
+        }
+        if seen {
+            redo(&ctx, &mut app);
+            let again = now(&mut app);
+            redo(&ctx, &mut app);
+            if again != made || !now(&mut app).contains("Zyx") {
+                wrong.push(format!("{what}: not redone"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -465,13 +565,29 @@ fn text_typed_over_something_that_changes_is_dropped() {
 #[test]
 fn an_export_and_a_print_take_the_text_being_typed() {
     let file = std::env::temp_dir().join(format!("localslides-typed-export-{}.deckcraft", std::process::id()));
-    type Leave = fn(&mut SlideApp, &std::path::Path);
+    /// Whether the text is in what left the app, for those whose result can be read back.
+    type Leave = fn(&mut SlideApp, &std::path::Path) -> Option<bool>;
+    fn read(command: &str, params: Value) -> Option<bool> {
+        let mut read = Session::new();
+        read.execute(command, &params).unwrap();
+        Some(everything(read.active().unwrap()).contains("Zyx"))
+    }
     let ways: [(&str, Leave); 5] = [
-        ("export", |app, file| drop(app.run("file.export", json!({"path": file, "format": "deckcraft"})).unwrap())),
-        ("template", |app, file| drop(app.run("file.saveTemplate", json!({"path": file})))),
-        ("bytes", |app, _| drop(app.run("file.saveBytes", json!({"format": "deckcraft"})))),
-        ("print", |app, _| assert!(!app.print_pdf(json!({})))),
-        ("export as", |app, _| assert!(!app.export_as("pptx", json!({})))),
+        ("export", |app, file| {
+            app.run("file.export", json!({"path": file, "format": "deckcraft"})).unwrap();
+            read("file.open", json!({"path": file}))
+        }),
+        ("template", |app, file| {
+            app.run("file.saveTemplate", json!({"path": file})).unwrap();
+            read("file.open", json!({"path": file}))
+        }),
+        ("bytes", |app, _| {
+            let data = app.run("file.saveBytes", json!({"format": "pptx"})).unwrap()["data"].clone();
+            read("file.openBytes", json!({"name": "bytes.pptx", "data": data}))
+        }),
+        // Neither has where to go in a test: they stop after taking the text.
+        ("print", |app, _| (!app.print_pdf(json!({}))).then_some(true)),
+        ("export as", |app, _| (!app.export_as("pptx", json!({}))).then_some(true)),
     ];
     let mut wrong = Vec::new();
     for (what, show, field) in FIELDS {
@@ -479,9 +595,9 @@ fn an_export_and_a_print_take_the_text_being_typed() {
             let (ctx, mut app) = windows(&["One"]);
             show(&mut app);
             type_in(&ctx, &mut app, 0, field, "Zyx");
-            leave(&mut app, &file);
-            if !everything(app.session.active().unwrap()).contains("Zyx") {
-                wrong.push(format!("{what}, {way}"));
+            let there = leave(&mut app, &file);
+            if there != Some(true) || !everything(app.session.active().unwrap()).contains("Zyx") {
+                wrong.push(format!("{what}, {way}: {there:?}"));
             }
         }
     }

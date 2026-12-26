@@ -34,8 +34,8 @@ impl SlideApp {
             self.note_recent(path);
             return Ok(json!({"document": self.session.active_index(), "alreadyOpen": true}));
         }
-        // What leaves the app as a file has the text still in a field.
-        if matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate" | "file.saveBytes" | "file.export") {
+        // What leaves the app as a file has the text still in a field, and an undo takes that text first.
+        if matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate" | "file.saveBytes" | "file.export" | "edit.undo" | "edit.redo") {
             self.settle_typed_text();
         }
         let before = self.session.active().map(|d| d.uid);

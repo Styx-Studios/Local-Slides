@@ -73,7 +73,8 @@ impl Typed {
         Self { notes: Some(draft.clone()), ..Self::new(uid, Place::slide(slide), "slide.notes", json!({"body": draft.body})) }
     }
 
-    /// What `d` has where the text goes; `None` when it no longer has the slide, the shape or the line. A line
+    /// What `d` has where the text goes: null for a shape that never had text, and `None` when it no longer has
+    /// the slide, the shape or the line. A line
     /// has no id: it is the same one while the graphic has as many and its text is the same.
     fn over(&self, d: &DocState) -> Option<Value> {
         let there = self.place.selection(d)?;
@@ -83,7 +84,7 @@ impl Typed {
         };
         match self.command {
             "slide.notes" => serde_json::to_value(&d.doc.slides.get(there.slide)?.notes).ok(),
-            "text.set" => shape("id")?.text.as_ref().map(|text| json!(text.text())),
+            "text.set" => shape("id").map(|shape| json!(shape.text.as_ref().map(|text| text.text()))),
             "shape.altText" => shape("id").map(|shape| json!(shape.descr)),
             "smartArt.setNodes" => {
                 let nodes = &shape("id")?.diagram.as_ref()?.nodes;
@@ -138,6 +139,11 @@ impl SlideApp {
         self.document(held.typed.uid).is_some_and(|d| held.stands(d)).then_some(&held.typed)
     }
 
+    /// Whether a field of any window holds text for the presentation in use.
+    pub(crate) fn holds_text(&self) -> bool {
+        self.session.active().is_some_and(|d| self.held.iter().any(|held| held.stands(d)))
+    }
+
     /// The text that the field `field` of the window being drawn holds.
     pub(crate) fn text_held(&self, ctx: &egui::Context, field: Id) -> Option<String> {
         self.held_in(ctx, field)?.params.get("text").and_then(Value::as_str).map(str::to_string)
@@ -164,8 +170,9 @@ impl SlideApp {
         there.filter_map(|typed| Some([typed.place.go()?, (typed.command.to_string(), typed.params)])).flatten().collect()
     }
 
-    /// Puts all the text being typed in its presentations: before a save, and before the app looks for unsaved
-    /// work, as a close comes before the fields know that they were left.
+    /// Puts all the text being typed in its presentations: before a save, before the app looks for unsaved work,
+    /// as a close comes before the fields know that they were left, and before an undo, which then takes it out as
+    /// the step that it is. Before a redo too: it is an edit made after the undo, and there is no more to redo.
     pub(crate) fn settle_typed_text(&mut self) {
         let properties: Vec<_> = self.session.documents().iter().flat_map(|d| self.typed_properties(d)).collect();
         properties.iter().for_each(|typed| self.put(typed));

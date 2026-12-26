@@ -95,13 +95,14 @@ repeatable (multi-root, as in deckcraft). Docs: `docs/mcp.md`.
   `widgets::key_pressed`, `enter_pressed` or `modal_open`, and `widgets::left_field` tells a field that lost the
   keyboard to a modal from one the person left. New fields, dialogs and shortcuts use them.
 - **A text field that gives its text late** (when the person leaves it) says what it holds every time it is drawn, by
-  `SlideApp::field_holds` (`crates/ui-egui/src/typed.rs`): the notes, the outline, SmartArt and alternative text do. The
-  text then goes in its own presentation, slide and shape whichever window is drawn, when the field is left, when it
-  is no longer drawn, and before a save, an export, a print or a close; and AutoRecover's copy of the end of the session
-  has it. That is the only copy of the text (`text_held`, `notes_held`): the field keeps no draft. What it is typed over
-  (`Typed::over`) is compared before it is used, and text over something that an undo or another command changed or
-  took away is dropped. An id kept in egui for a slide or a shape has the presentation's `uid` in it: two new
-  presentations have the same slide ids. No typed text is kept by the number of a slide, line, section or comment alone.
+  `SlideApp::field_holds` (`crates/ui-egui/src/typed.rs`): the notes, the outline, SmartArt and alternative text do.
+  The text then goes in its own presentation, slide and shape whichever window is drawn, when the field is left, when
+  it is no longer drawn, and before a save, an export, a print, an undo, a redo or a close; and AutoRecover's copy of
+  the end of the session has it. That is the only copy of the text (`text_held`, `notes_held`): the field keeps no
+  draft. What it is typed over (`Typed::over`) is compared before it is used, and text over something that an undo or
+  another command changed or took away is dropped. A number field (`widgets::spinner`) has `widgets::subject` in its
+  id. An id kept in egui for a slide or a shape has the presentation's `uid` in it: two new presentations have the
+  same slide ids. No typed text is kept by the number of a slide, line, section or comment alone.
 - **The question about saving** is opened by `ask_to_save` alone, which puts the update's offer away: it is drawn over all.
 - **The end of the Windows session** asks nothing and writes no file of the person's: `apps/localslides/src/recovery.rs`
   writes an AutoRecover copy of every unsaved presentation of every window, on a thread, and waits 1.5 seconds at most
