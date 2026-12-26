@@ -70,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.recovery.save", "Save AutoRecover Information", [], None, "{} → {written}", has_doc, recovery_save),
         cmd!(query "file.recovery.list", "Recovered Presentations", [], None, "{} → [{uid, path, title, saved}]", always, recovery_list),
         cmd!(noundo "file.recovery.open", "Open Recovered Presentations", [], None, "{} → {opened: [document index]}", always, recovery_open),
-        cmd!(noundo "file.recovery.discard", "Discard Recovered Presentations", [], None, "{uid?: one entry (else all)}", always, recovery_discard),
+        cmd!(noundo "file.recovery.discard", "Discard Recovered Presentations", [], None, "{uid?: one entry (else those of the open presentations)}", always, recovery_discard),
         cmd!(noundo "file.revert", "Revert", [], None, "{}", has_doc, revert),
         cmd!(noundo "window.next", "Next Window", ["Window"], Some("Cmd+`"), "{index?}", has_doc, next_window),
     ]
@@ -750,12 +750,9 @@ fn recovery_open(s: &mut Session, _p: &Value) -> Result<Value> {
 fn recovery_discard(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = recovery_dir(s)?;
     match p.get("uid").and_then(Value::as_u64) {
-        Some(uid) => crate::recovery::discard(&dir, uid),
-        None => {
-            for (uid, _) in crate::recovery::list(&dir) {
-                crate::recovery::discard(&dir, uid);
-            }
-        }
+        Some(uid) => crate::recovery::discard_entry(&dir, uid)?,
+        // The rest of the folder is of other running instances, or of work nobody has seen yet.
+        None => s.documents().iter().for_each(|d| crate::recovery::discard(&dir, d.uid)),
     }
     ok()
 }

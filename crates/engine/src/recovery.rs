@@ -6,17 +6,28 @@
 //!
 //! An entry is `<uid>.deckcraft` (the presentation) plus `<uid>.json` (`{"path", "title",
 //! "saved", "owner"}`: the original file, the title, when it was written (Unix seconds) and the
-//! instance that owns it).
+//! instance that owns it), written last. `<uid>.opening` is there while an entry is opened and drawn
+//! for the first time ([`mark`]): one that ends the app each time is left alone after [`TRIES`].
 //!
 //! Several instances share the folder. Document uids are unique across processes, each instance
 //! holds a lock on `owner-<instance>.lock` while it runs, and `file.recovery.open` leaves alone
-//! the entries of an instance whose lock is still held. Opening an entry doesn't delete it: the
-//! recovered presentation keeps the entry's uid, so the snapshot stays on disk until the next
-//! recovery save replaces it or a save of the presentation removes it.
+//! the entries of an instance whose lock is still held; `file.recovery.discard` too. Opening an entry
+//! doesn't delete it: the recovered presentation keeps the entry's uid, so the snapshot stays on disk
+//! until the next recovery save replaces it or a save of the presentation removes it.
+//!
+//! The entries of one presentation are written by the clock, on the thread of the interface, and by the
+//! end of the system's session, on another ([`write`] takes what [`Unsaved`] gathered). Whichever
+//! gathered last wins, and a presentation saved or closed meanwhile gets no entry from either.
 
+use std::collections::HashMap;
 use std::fs::File;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use localslides_model::Presentation;
 
 use serde_json::{Value, json};
 
@@ -71,16 +82,25 @@ fn claim_dir(dir: &Path) {
     }
 }
 
+/// The instance an entry belongs to. One whose metadata is missing, being written right now or damaged is
+/// still told by its uid ([`instance_id`] plus a counter).
+fn owner_of(uid: u64, meta: &Value) -> u64 {
+    meta.get("owner").and_then(Value::as_u64).unwrap_or(uid & !0xFF_FFFF)
+}
+
 /// Whether another running instance holds `owner`'s lock in `dir`.
 fn owner_alive(dir: &Path, owner: u64) -> bool {
     let Ok(f) = File::open(lock_path(dir, owner)) else { return false };
     matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
-/// Write `bytes` to `path` through a temporary file and a rename, so a crash never leaves it torn.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Write `bytes` to a temporary file for `path`, to be renamed to it: a crash never leaves it torn. The
+/// name is of this write alone, as two threads may write the same entry.
+fn write_temporary(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
     use std::io::Write;
-    let tmp = path.with_extension(format!("{}.tmp", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!("{name}.{}-{}.tmp", instance_id(), COUNT.fetch_add(1, Ordering::Relaxed)));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -89,10 +109,32 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         opts.mode(0o600);
     }
     let mut file = opts.open(&tmp).map_err(|e| EngineError::Other(format!("{}: {e}", tmp.display())))?;
-    file.write_all(bytes).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+    file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|e| {
+        remove(&tmp);
+        EngineError::Other(format!("{}: {e}", tmp.display()))
+    })?;
+    Ok(tmp)
+}
+
+/// Put the temporary file `tmp` in the place of `path`.
+fn rename(tmp: &Path, path: &Path) -> Result<()> {
+    std::fs::rename(tmp, path).map_err(|e| {
+        remove(tmp);
         EngineError::Other(format!("{}: {e}", path.display()))
     })
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    rename(&write_temporary(path, bytes)?, path)
+}
+
+/// Delete `path`, if it is there.
+fn remove(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("recovery: {} stays behind: {e}", path.display());
+    }
 }
 
 /// Presentations reopened per start; the rest stay on disk for the next one, so a folder
@@ -117,32 +159,155 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Remove a presentation's recovery entry (it was saved or closed).
-pub fn discard(dir: &Path, uid: u64) {
-    let (d, m) = files(dir, uid);
-    let _ = std::fs::remove_file(d);
-    let _ = std::fs::remove_file(m);
+/// A presentation with changes that are not in its file, as they are at one moment: cheap to gather (the
+/// document is shared, not copied), and written later by any thread.
+#[derive(Clone, Debug)]
+pub struct Unsaved {
+    pub uid: u64,
+    doc: Arc<Presentation>,
+    path: Option<String>,
+    title: String,
+    /// What the person typed that is in no command yet, as the commands that put it in the document. They
+    /// run on the copy alone.
+    typed: Vec<(String, Value)>,
+    turn: u64,
 }
 
-/// Write entries for the unsaved presentations (and drop those of saved ones). Returns how many
-/// were written.
-pub fn save(s: &Session, dir: &Path) -> Result<usize> {
+/// What the entries of this process hold, and who wrote them last.
+#[derive(Default)]
+struct Turn {
+    /// The newest write or discard: an older [`Unsaved`] comes too late.
+    last: u64,
+    written: Option<Unsaved>,
+}
+
+type Turns = HashMap<(PathBuf, u64), Turn>;
+
+fn turns() -> MutexGuard<'static, Turns> {
+    static TURNS: OnceLock<Mutex<Turns>> = OnceLock::new();
+    // Nothing is left half done under the lock.
+    TURNS.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn next_turn() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Unsaved {
+    /// `d` as it is now, with the text in `typed` still to be put in it. `None` when there is nothing to
+    /// lose.
+    pub fn of(d: &DocState, typed: Vec<(String, Value)>) -> Option<Self> {
+        (d.is_dirty() || !typed.is_empty()).then(|| Self {
+            uid: d.uid,
+            doc: Arc::clone(&d.doc),
+            path: d.path.clone(),
+            title: d.title(),
+            typed,
+            turn: next_turn(),
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.doc, &other.doc) && self.typed == other.typed && self.path == other.path && self.title == other.title
+    }
+
+    /// The presentation as a file, with the typed text in it. What a command can't put there is left out, and
+    /// logged by its name alone.
+    fn bytes(&self) -> Result<Vec<u8>> {
+        let doc = if self.typed.is_empty() {
+            Arc::clone(&self.doc)
+        } else {
+            let mut state = DocState::new(Presentation::default(), None, String::new());
+            state.doc = Arc::clone(&self.doc);
+            let mut copy = Session::new();
+            copy.add_document(state);
+            for (command, params) in &self.typed {
+                if let Err(e) = copy.execute(command, params) {
+                    log::warn!("recovery: text being typed is not in the copy ({command}: {e})");
+                }
+            }
+            Arc::clone(&copy.doc()?.doc)
+        };
+        localslides_format::save(&doc).map_err(|e| EngineError::Other(e.to_string()))
+    }
+}
+
+/// Write the entry of `work` in `dir`, unless it is there already or a newer one, a save or a close came
+/// first. A panic in the writer is an error of this entry alone.
+pub fn write(dir: &Path, work: &Unsaved) -> Result<()> {
+    let key = (dir.to_path_buf(), work.uid);
+    let (doc, meta) = files(dir, work.uid);
+    let done = |turns: &Turns| {
+        turns.get(&key).is_some_and(|turn| turn.last > work.turn || turn.written.as_ref().is_some_and(|w| w.same(work)) && doc.exists())
+    };
+    if done(&turns()) {
+        return Ok(());
+    }
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
     claim_dir(dir);
+    let bytes = catch_unwind(AssertUnwindSafe(|| work.bytes()))
+        .unwrap_or_else(|_| Err(EngineError::Other(format!("“{}” could not be written: internal error", work.title))))?;
+    let tmp = write_temporary(&doc, &bytes)?;
+    // From here to the end no discard comes in between.
+    let mut turns = turns();
+    if done(&turns) {
+        remove(&tmp);
+        return Ok(());
+    }
+    rename(&tmp, &doc)?;
+    let m = json!({"path": work.path, "title": work.title, "saved": now_secs(), "owner": instance_id()});
+    write_atomic(&meta, m.to_string().as_bytes())?;
+    turns.insert(key, Turn { last: work.turn, written: Some(work.clone()) });
+    Ok(())
+}
+
+/// Remove a presentation's recovery entry (it was saved or closed), one still being written included.
+pub fn discard(dir: &Path, uid: u64) {
+    let mut turns = turns();
+    turns.insert((dir.to_path_buf(), uid), Turn { last: next_turn(), written: None });
+    let (d, m) = files(dir, uid);
+    remove(&d);
+    remove(&m);
+    remove(&opening(dir, uid));
+}
+
+/// [`discard`] for an entry the caller names: one that belongs to another running instance stays.
+pub fn discard_entry(dir: &Path, uid: u64) -> Result<()> {
+    let (_, meta) = files(dir, uid);
+    let owner = owner_of(uid, &read_meta(&meta));
+    if owner != instance_id() && owner_alive(dir, owner) {
+        return Err(EngineError::Other("another running Local Slides has this presentation open".into()));
+    }
+    discard(dir, uid);
+    Ok(())
+}
+
+/// Write entries for the unsaved presentations (and drop those of saved ones). Returns how many are
+/// there. One that can't be written doesn't stop the others: the first error is returned at the end.
+pub fn save(s: &Session, dir: &Path) -> Result<usize> {
     let mut n = 0;
+    let mut failed = None;
     for d in s.documents() {
-        if !d.is_dirty() {
+        let Some(work) = Unsaved::of(d, Vec::new()) else {
             discard(dir, d.uid);
             continue;
+        };
+        match write(dir, &work) {
+            Ok(()) => n += 1,
+            Err(e) => {
+                failed.get_or_insert(e);
+            }
         }
-        let (doc, meta) = files(dir, d.uid);
-        let bytes = localslides_format::save(&d.doc).map_err(|e| EngineError::Other(e.to_string()))?;
-        write_atomic(&doc, &bytes)?;
-        let m = json!({"path": d.path, "title": d.title(), "saved": now_secs(), "owner": instance_id()});
-        write_atomic(&meta, m.to_string().as_bytes())?;
-        n += 1;
     }
-    Ok(n)
+    failed.map_or(Ok(n), Err)
+}
+
+/// The metadata in `path`. It is a file on disk: anything but an object (corrupt, hand-edited) counts as
+/// none.
+fn read_meta(path: &Path) -> Value {
+    let meta = read_regular(path, MAX_META_BYTES).and_then(|t| serde_json::from_slice::<Value>(&t).ok());
+    meta.filter(Value::is_object).unwrap_or(json!({}))
 }
 
 /// Entries in `dir`: (uid, metadata).
@@ -158,80 +323,151 @@ pub fn list(dir: &Path) -> Vec<(u64, Value)> {
             continue;
         }
         let Some(uid) = p.file_stem().and_then(std::ffi::OsStr::to_str).and_then(|s| s.parse::<u64>().ok()) else { continue };
-        // Metadata is a file on disk: anything but an object (corrupt, hand-edited) counts as none.
-        let meta = read_regular(&p.with_extension("json"), MAX_META_BYTES)
-            .and_then(|t| serde_json::from_slice::<Value>(&t).ok())
-            .filter(Value::is_object)
-            .unwrap_or(json!({}));
-        out.push((uid, meta));
+        out.push((uid, read_meta(&p.with_extension("json"))));
     }
     out.sort_by_key(|e| e.0);
     out
 }
 
-/// Reopen every entry left by an instance that is no longer running as an unsaved presentation.
-/// Entries stay on disk, now owned by this instance: the presentation keeps the entry's uid, so
-/// the next recovery save replaces the snapshot and saving or closing it removes it. Entries of a
-/// running instance, unreadable entries and entries already open here are left alone. Returns the
-/// opened documents' indices. At most [`MAX_REOPEN`] are opened per start, the newest first; the rest
-/// wait for the next one.
-pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
+/// An entry that no running instance has open.
+#[derive(Clone, Debug)]
+pub struct Waiting {
+    pub uid: u64,
+    /// The presentation's title; empty when the entry doesn't say.
+    pub title: String,
+    /// The entry's presentation file.
+    pub file: PathBuf,
+    /// How many starts in a row ended while they opened it, or drew it for the first time.
+    pub tries: u32,
+}
+
+/// After this many tries an entry is no longer opened by itself.
+pub const TRIES: u32 = 2;
+
+fn opening(dir: &Path, uid: u64) -> PathBuf {
+    dir.join(format!("{uid}.opening"))
+}
+
+fn tries(dir: &Path, uid: u64) -> u32 {
+    let file = opening(dir, uid);
+    if !file.exists() {
+        return 0;
+    }
+    // One that says nothing was there all the same.
+    read_regular(&file, 16).and_then(|t| std::str::from_utf8(&t).ok()?.trim().parse().ok()).unwrap_or(1)
+}
+
+/// Note that `tries` starts did not get past the entry `uid`.
+pub fn mark(dir: &Path, uid: u64, tries: u32) {
+    let file = opening(dir, uid);
+    if tries == 0 {
+        remove(&file);
+    } else if let Err(e) = write_atomic(&file, tries.to_string().as_bytes()) {
+        log::warn!("recovery: {e}");
+    }
+}
+
+/// The entries left by instances that are no longer running and not open in `s`, the newest first.
+pub fn waiting(s: &Session, dir: &Path) -> Vec<Waiting> {
     let me = instance_id();
-    let mut opened = Vec::new();
     let mut entries = list(dir);
     entries.sort_by_key(|(uid, meta)| std::cmp::Reverse((meta.get("saved").and_then(Value::as_u64).unwrap_or(0), *uid)));
-    for (uid, mut meta) in entries {
+    entries.retain(|(uid, meta)| {
+        let owner = owner_of(*uid, meta);
+        s.documents().iter().all(|d| d.uid != *uid) && (owner == me || !owner_alive(dir, owner))
+    });
+    let title = |meta: &Value| meta.get("title").and_then(Value::as_str).unwrap_or_default().to_string();
+    entries.into_iter().map(|(uid, meta)| Waiting { uid, title: title(&meta), file: files(dir, uid).0, tries: tries(dir, uid) }).collect()
+}
+
+/// Open one entry as an unsaved presentation, and return its index. It stays on disk, now owned by this
+/// instance: the presentation keeps the entry's uid, so the next recovery save replaces the snapshot and
+/// saving or closing it removes it. An error leaves the entry where it is. `None` when another instance
+/// opened it first.
+pub fn open_entry(s: &mut Session, dir: &Path, uid: u64) -> Result<Option<usize>> {
+    let me = instance_id();
+    let (doc, meta_path) = files(dir, uid);
+    // Two instances that start together must not both take it.
+    let turn = claiming(dir);
+    let mut meta = read_meta(&meta_path);
+    let owner = owner_of(uid, &meta);
+    if owner != me && owner_alive(dir, owner) {
+        return Ok(None);
+    }
+    claim_dir(dir);
+    if let Some(o) = meta.as_object_mut() {
+        o.insert("owner".into(), json!(me));
+    }
+    if let Err(e) = write_atomic(&meta_path, meta.to_string().as_bytes()) {
+        log::warn!("recovery: {e}");
+    }
+    drop(turn);
+    let bytes = read_regular(&doc, MAX_ENTRY_BYTES).ok_or_else(|| EngineError::Other("it can't be read".into()))?;
+    let mut d = localslides_format::load(&bytes).map_err(|e| EngineError::Other(e.to_string()))?;
+    localslides_format::repair(&mut d);
+    let path = meta.get("path").and_then(Value::as_str).map(str::to_string);
+    let title = meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Presentation").to_string();
+    // Recovered before, and written again since.
+    let title = title.strip_suffix(" (Recovered)").unwrap_or(&title);
+    let mut st = DocState::new(d, path, format!("{title} (Recovered)"));
+    st.uid = uid;
+    // Unsaved: the copy on disk (if any) is older than what was recovered.
+    st.saved_doc = Arc::new((*st.doc).clone());
+    st.revision += 1;
+    Ok(Some(s.add_document(st)))
+}
+
+/// Holds the turn to take entries over, until dropped. Without one after a moment, or where files can't be
+/// locked, the entries are taken all the same.
+fn claiming(dir: &Path) -> Option<File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("claim.lock")).ok()?;
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Reopen every entry left by an instance that is no longer running as an unsaved presentation
+/// ([`open_entry`]). Entries of a running instance, unreadable entries, those that ended the app
+/// [`TRIES`] times and entries already open here are left alone. Returns the opened documents' indices.
+/// At most [`MAX_REOPEN`] are opened per start, the newest first; the rest wait for the next one.
+pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
+    let mut opened = Vec::new();
+    for entry in waiting(s, dir) {
         if opened.len() >= MAX_REOPEN {
             break;
         }
-        if s.documents().iter().any(|d| d.uid == uid) {
+        if entry.tries >= TRIES {
             continue;
         }
-        if let Some(owner) = meta.get("owner").and_then(Value::as_u64)
-            && owner != me
-            && owner_alive(dir, owner)
-        {
-            continue;
+        mark(dir, entry.uid, entry.tries + 1);
+        match open_entry(s, dir, entry.uid) {
+            Ok(i) => opened.extend(i),
+            Err(e) => log::warn!("recovery: {} is not opened, and stays there: {e}", entry.file.display()),
         }
-        let (doc, meta_path) = files(dir, uid);
-        let Some(bytes) = read_regular(&doc, MAX_ENTRY_BYTES) else { continue };
-        let Ok(mut d) = localslides_format::load(&bytes) else { continue };
-        localslides_format::repair(&mut d);
-        let path = meta.get("path").and_then(Value::as_str).map(str::to_string);
-        let title = meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Presentation").to_string();
-        // Take the entry over (so another instance starting now leaves it alone), keeping its
-        // snapshot until this one writes a newer one.
-        claim_dir(dir);
-        if let Some(o) = meta.as_object_mut() {
-            o.insert("owner".into(), json!(me));
-        }
-        if let Err(e) = write_atomic(&meta_path, meta.to_string().as_bytes()) {
-            log::warn!("recovery: {e}");
-        }
-        let mut st = DocState::new(d, path, format!("{title} (Recovered)"));
-        st.uid = uid;
-        // Unsaved: the copy on disk (if any) is older than what was recovered.
-        st.saved_doc = std::sync::Arc::new((*st.doc).clone());
-        st.revision += 1;
-        opened.push(s.add_document(st));
+        mark(dir, entry.uid, 0);
     }
-    remove_stale_locks(dir);
+    tidy(dir);
     Ok(opened)
 }
 
-/// Delete the lock files of instances that are no longer running.
-fn remove_stale_locks(dir: &Path) {
+/// Delete the lock files of instances that are no longer running, and the files they were still writing.
+pub fn tidy(dir: &Path) {
     let me = instance_id();
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let name = e.file_name();
-        let Some(owner) =
-            name.to_str().and_then(|n| n.strip_prefix("owner-")).and_then(|n| n.strip_suffix(".lock")).and_then(|n| n.parse::<u64>().ok())
-        else {
-            continue;
-        };
+        let Some(name) = name.to_str() else { continue };
+        let lock = name.strip_prefix("owner-").and_then(|n| n.strip_suffix(".lock"));
+        // `<uid>.<ext>.<instance>-<count>.tmp`
+        let unfinished = name.strip_suffix(".tmp").and_then(|n| n.rsplit('.').next()?.split_once('-')).map(|(owner, _)| owner);
+        let Some(owner) = lock.or(unfinished).and_then(|n| n.parse::<u64>().ok()) else { continue };
         if owner != me && !owner_alive(dir, owner) {
-            let _ = std::fs::remove_file(e.path());
+            remove(&e.path());
         }
     }
 }
@@ -335,6 +571,124 @@ mod tests {
         assert!(s3.documents().iter().any(|d| d.uid == uid && d.title().starts_with("Theirs")));
         assert!(!lock_path(&dir, other).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session with `n` changed presentations.
+    fn changed(n: usize) -> Session {
+        let mut s = Session::new();
+        for _ in 0..n {
+            s.execute("file.new", &json!({})).unwrap();
+            s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        }
+        s
+    }
+
+    /// "Don't Save" threw away every copy in the folder: those of the other windows of the app running
+    /// beside this one, and those of a start that failed, which nobody had seen.
+    #[test]
+    fn a_discard_takes_only_the_copies_of_the_presentations_open_here() {
+        let dir = temp("recovery-discard");
+        let mut s = changed(2);
+        s.recovery_dir = Some(dir.clone());
+        save(&s, &dir).unwrap();
+        let other = instance_id() ^ (1 << 40);
+        let lock = File::create(lock_path(&dir, other)).unwrap();
+        lock.try_lock().unwrap();
+        let bytes = std::fs::read(files(&dir, s.doc().unwrap().uid).0).unwrap();
+        let (live, unseen) = (other + 5, (instance_id() ^ (1 << 41)) + 6);
+        for uid in [live, unseen] {
+            // No metadata: a copy being written has none yet, and its uid still says whose it is.
+            std::fs::write(files(&dir, uid).0, &bytes).unwrap();
+        }
+        s.execute("file.recovery.discard", &json!({})).unwrap();
+        let mut left: Vec<_> = list(&dir).into_iter().map(|(uid, _)| uid).collect();
+        left.sort_unstable();
+        let mut others = [live, unseen];
+        others.sort_unstable();
+        assert_eq!(left, others);
+        assert!(s.execute("file.recovery.discard", &json!({"uid": live})).is_err(), "it is open elsewhere");
+        s.execute("file.recovery.discard", &json!({"uid": unseen})).unwrap();
+        assert_eq!(list(&dir).len(), 1);
+        lock.unlock().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The thread that writes at the end of the session may be late: the presentation was saved, closed or
+    /// written again meanwhile.
+    #[test]
+    fn a_late_copy_does_not_come_back_nor_replace_a_newer_one() {
+        let dir = temp("recovery-late");
+        let mut s = changed(1);
+        let uid = s.doc().unwrap().uid;
+        let slides = |dir: &Path| localslides_format::load(&std::fs::read(files(dir, uid).0).unwrap()).unwrap().slides.len();
+        let old = Unsaved::of(s.doc().unwrap(), Vec::new()).unwrap();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        save(&s, &dir).unwrap();
+        write(&dir, &old).unwrap();
+        assert_eq!(slides(&dir), 3, "the newer one stays");
+        let late = Unsaved::of(s.doc().unwrap(), Vec::new()).unwrap();
+        discard(&dir, uid);
+        write(&dir, &late).unwrap();
+        assert!(list(&dir).is_empty(), "it was saved or closed");
+        // The next change has a copy again, and the same one is not written twice.
+        save(&s, &dir).unwrap();
+        let written = std::fs::metadata(files(&dir, uid).0).unwrap().modified().unwrap();
+        save(&s, &dir).unwrap();
+        assert_eq!(std::fs::metadata(files(&dir, uid).0).unwrap().modified().unwrap(), written);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_written_does_not_lose_the_others() {
+        let dir = temp("recovery-one-fails");
+        let s = changed(3);
+        // A folder where the first one's file goes.
+        std::fs::create_dir_all(files(&dir, s.documents()[0].uid).0.join("x")).unwrap();
+        assert!(save(&s, &dir).is_err());
+        let written = |i: usize| files(&dir, s.documents()[i].uid).1.exists();
+        assert_eq!([written(0), written(1), written(2)], [false, true, true]);
+        let unfinished = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "tmp")).count();
+        assert_eq!(unfinished, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Text that is in a field and in no command yet: in the copy, and not in the presentation.
+    #[test]
+    fn typed_text_goes_into_the_copy_alone() {
+        let dir = temp("recovery-typed");
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let before = Arc::clone(&s.doc().unwrap().doc);
+        assert!(Unsaved::of(s.doc().unwrap(), Vec::new()).is_none(), "nothing to lose");
+        let typed = vec![("no.such.command".to_string(), json!({})), ("file.properties".to_string(), json!({"title": "Typed"}))];
+        write(&dir, &Unsaved::of(s.doc().unwrap(), typed).unwrap()).unwrap();
+        let mut next = Session::new();
+        assert_eq!(open(&mut next, &dir).unwrap().len(), 1);
+        assert_eq!(next.doc().unwrap().doc.props.title, "Typed");
+        assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &before) && !s.doc().unwrap().is_dirty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One that ended the app twice waits for the person, and what a dead instance was writing goes.
+    #[test]
+    fn an_entry_that_ended_the_app_is_left_alone() {
+        let dir = temp("recovery-tries");
+        let s = changed(2);
+        save(&s, &dir).unwrap();
+        let uid = s.documents()[0].uid;
+        mark(&dir, uid, TRIES);
+        let gone = instance_id() ^ (1 << 40);
+        for owner in [gone, instance_id()] {
+            std::fs::write(dir.join(format!("9.deckcraft.{owner}-3.tmp")), "x").unwrap();
+        }
+        let mut next = Session::new();
+        open(&mut next, &dir).unwrap();
+        assert_eq!(next.documents().iter().map(|d| d.uid).collect::<Vec<_>>(), [s.documents()[1].uid]);
+        let mut waits: Vec<_> = waiting(&next, &dir).into_iter().map(|w| (w.uid, w.tries)).collect();
+        assert_eq!(waits.pop(), Some((uid, TRIES)));
+        assert!(waits.is_empty() && !dir.join(format!("9.deckcraft.{gone}-3.tmp")).exists());
+        assert!(dir.join(format!("9.deckcraft.{}-3.tmp", instance_id())).exists(), "still being written");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
