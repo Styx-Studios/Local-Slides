@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Flag = u32;
@@ -493,6 +494,34 @@ fn strip_start(w: &[char], add: &str, strip: &str) -> Option<Vec<char>> {
     (!v.is_empty()).then_some(v)
 }
 
+/// Whether this process uses Local Slides' own dictionaries folder ([`use_own_folder`]).
+static OWN_FOLDER: AtomicBool = AtomicBool::new(false);
+
+/// Use the person's own dictionaries folder, where Add to Dictionary writes. Called at the start of
+/// the app and of the command line; a program of tests never does, so it neither reads nor changes
+/// their words.
+pub fn use_own_folder() {
+    OWN_FOLDER.store(true, Ordering::Relaxed);
+}
+
+/// Local Slides' own dictionaries folder, when this process uses it.
+fn own_folder() -> Option<PathBuf> {
+    if !OWN_FOLDER.load(Ordering::Relaxed) {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Library/Application Support/LocalSlides/Dictionaries"))
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("LocalSlides").join("Dictionaries"))
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".local/share")))
+            .map(|d| d.join("localslides/dictionaries"))
+    }
+}
+
 /// The folders searched for dictionaries, in order.
 pub fn search_dirs() -> Vec<PathBuf> {
     let mut out = vec![];
@@ -500,15 +529,12 @@ pub fn search_dirs() -> Vec<PathBuf> {
         out.extend(std::env::split_paths(&v));
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    out.extend(own_folder());
     if cfg!(target_os = "macos") {
-        out.extend(home.iter().map(|h| h.join("Library/Application Support/LocalSlides/Dictionaries")));
         out.extend(home.iter().map(|h| h.join("Library/Spelling")));
         out.push("/Library/Spelling".into());
-    } else if cfg!(target_os = "windows") {
-        out.extend(std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("LocalSlides").join("Dictionaries")));
-    } else {
+    } else if !cfg!(target_os = "windows") {
         let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".local/share")));
-        out.extend(data.iter().map(|d| d.join("localslides/dictionaries")));
         out.extend(data.iter().map(|d| d.join("hunspell")));
         for d in ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts", "/usr/local/share/hunspell", "/app/share/hunspell"] {
             out.push(d.into());
@@ -596,25 +622,15 @@ pub fn dictionary(lang: &str) -> Option<Arc<Dictionary>> {
 }
 
 /// Where Add to Dictionary keeps words: `user.dic` in Local Slides' own dictionaries folder, one
-/// word per line (the Hunspell `.dic` format without a count).
+/// word per line (the Hunspell `.dic` format without a count). `None` in a process that doesn't use
+/// that folder ([`use_own_folder`]).
 pub fn user_dictionary_path() -> Option<PathBuf> {
     if let Ok(p) = user_override().lock()
         && let Some(p) = p.clone()
     {
         return Some(p);
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let dir = if cfg!(target_os = "macos") {
-        home.map(|h| h.join("Library/Application Support/LocalSlides/Dictionaries"))
-    } else if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("LocalSlides").join("Dictionaries"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.map(|h| h.join(".local/share")))
-            .map(|d| d.join("localslides/dictionaries"))
-    };
-    dir.map(|d| d.join("user.dic"))
+    own_folder().map(|d| d.join("user.dic"))
 }
 
 fn user_override() -> &'static Mutex<Option<PathBuf>> {

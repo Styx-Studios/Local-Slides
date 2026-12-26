@@ -18,11 +18,35 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-fn dir(name: &str) -> PathBuf {
+/// A folder for one test, gone when the test ends, passing or not.
+struct Folder(PathBuf);
+
+impl std::ops::Deref for Folder {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // Windows keeps a deleted file's name while another program (an antivirus) still has it open.
+        for _ in 0..20 {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        }
+        eprintln!("left behind: {}", self.0.display());
+    }
+}
+
+fn dir(name: &str) -> Folder {
     let d = std::env::temp_dir().join(format!("localslides-cli-mould-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    Folder(d)
 }
 
 #[test]

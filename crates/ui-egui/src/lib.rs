@@ -58,6 +58,7 @@ mod services;
 mod state;
 mod windows;
 
+mod system;
 pub use app::key_name;
 #[cfg(test)]
 use app::{OBJECTS_MARKER, system_clipboard_text, web_image_files};
@@ -504,6 +505,8 @@ mod ui_soak_tests;
 #[cfg(test)]
 mod units_tests;
 
+mod system_tests;
+#[cfg(test)]
 #[cfg(test)]
 #[path = "datetime_tests.rs"]
 mod datetime_tests;

@@ -40,6 +40,7 @@ fn stdout_line(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    localslides_engine::spell::use_own_folder();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or(&[]);
     let asks_help = rest.iter().any(|a| a == "--help" || a == "-h");
@@ -726,7 +727,6 @@ fn remark(args: &str) -> &str {
     after.strip_prefix('(').and_then(|n| n.strip_suffix(')')).unwrap_or(after)
 }
 
-fn app(args: &[String]) -> Result<(), String> {
 /// Why the app on `port` could not be reached. Only a port where nobody listens says that there is no app.
 fn no_app(port: &str, e: &std::io::Error) -> String {
     use std::io::ErrorKind::{AddrNotAvailable, ConnectionRefused, ConnectionReset, NotFound, ResourceBusy, TimedOut};
@@ -741,6 +741,7 @@ fn no_app(port: &str, e: &std::io::Error) -> String {
     }
 }
 
+fn app(args: &[String]) -> Result<(), String> {
     use localslides_mcp::{Backend, Remote};
     let mut port = localslides_mcp::DEFAULT_PORT.to_string();
     let mut method: Option<String> = None;
@@ -846,7 +847,6 @@ mod tests {
         a.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test]
     /// A port that takes the connection and doesn't answer has something on it.
     #[test]
     fn only_a_port_where_nobody_listens_has_no_app() {
@@ -864,6 +864,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn timing_summary_keeps_median_and_max_from_one_population() {
         let slide_medians = [8.99, 16.565];
         let whole_deck = summarize_ms(vec![17.0, 18.0, 16.0]);

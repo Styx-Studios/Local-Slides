@@ -76,6 +76,8 @@ pub(crate) enum Insert {
 /// The chat request in flight: the worker's channel and the flag that drops a stopped answer.
 struct ChatRunning {
     rx: Receiver<Event>,
+    /// How many pieces of the answer arrived.
+    pieces: usize,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -94,8 +96,36 @@ pub struct LastDeck {
     pub theme: Option<String>,
 }
 
+/// Where the connections and their keys are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Store {
+    /// Nowhere: what an app is made with, so that a test neither reads nor changes the person's.
+    Detached,
+    /// The person's connections file and keychain.
+    User,
+}
+
+/// What an app with no store says. Only an app made by a test is detached, so the words stay
+/// English, outside the catalogs: no user ever reads them.
+const DETACHED: &str = "this window has no access to the AI connections";
+
+/// The model of an app with no store: the live one would read the key from the keychain and go to
+/// the network.
+struct NoBackend;
+
+impl Backend for NoBackend {
+    fn stream(&self, _: &Connection, _: &[Msg], _: &mut dyn FnMut(&str)) -> Result<String, String> {
+        Err(DETACHED.into())
+    }
+
+    fn models(&self, _: &Connection) -> Result<Vec<String>, String> {
+        Err(DETACHED.into())
+    }
+}
+
 /// The AI state the window owns.
 pub struct Ai {
+    store: Store,
     pub backend: Arc<dyn Backend>,
     /// The connection in use, from the suite's store (one, like the other apps of the suite).
     connection: Option<Connection>,
@@ -128,7 +158,8 @@ impl Default for Ai {
         // conversation.
         chat.set_policy(ai_ui::WindowPolicy { turns: ai_ui::Turns::LastN(8), total_budget_chars: BUDGET_CHARS });
         Self {
-            backend: Arc::new(LiveBackend::new(AI_APP_ID, AI_APP_URL)),
+            store: Store::Detached,
+            backend: Arc::new(NoBackend),
             connection: None,
             settings_open: false,
             connections: ai_ui::ConnectionsPanel::default(),
@@ -155,11 +186,11 @@ impl Ai {
             Some(Connection { id: "qa".into(), provider: "custom".into(), label: "QA".into(), base_url: String::new(), model: "qa-model".into() });
     }
 
-    /// Reads the user's saved connection. Only the app's start calls it: an app built in a test
-    /// never touches the user's store, and a test that needs a connection sets a stub.
-    pub fn load(&mut self) {
-        #[cfg(test)]
-        tests::STORE_READS.with(|reads| reads.set(reads.get() + 1));
+    /// Gives the AI the person's connections, keychain and network. Called by
+    /// [`crate::SlideApp::use_system`] alone; a test that needs a connection sets a stub.
+    pub(crate) fn use_user_store(&mut self) {
+        self.store = Store::User;
+        self.backend = Arc::new(LiveBackend::new(AI_APP_ID, AI_APP_URL));
         // One connection per app, the suite's standard: the first of the store is the one in use.
         match Connection::load_all(&Self::app()) {
             Ok(connections) => self.connection = connections.into_iter().next(),
@@ -184,6 +215,42 @@ impl Ai {
     /// Whether an AI request is in flight (the actions and the chat take turns).
     pub(crate) fn busy(&self) -> bool {
         self.running.is_some() || self.chat_running.is_some()
+    }
+
+    /// What the request in flight has said so far, in short: it changes with every piece of the answer
+    /// and is empty when nothing runs.
+    pub(crate) fn progress(&self) -> String {
+        let action = self.running.as_ref().map(|running| format!("action {}", running.partial.len()));
+        let chat = self.chat_running.as_ref().map(|running| format!("chat {}", running.pieces));
+        action.or(chat).unwrap_or_default()
+    }
+
+    /// Whether this app reaches the person's connections, keychain and network.
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> Store {
+        self.store
+    }
+
+    /// An answer of the chat in progress, moved by hand: a piece of it, or `None` for its end.
+    #[cfg(test)]
+    pub(crate) fn chat_by_hand(&mut self) -> impl Fn(Option<&str>) + use<> {
+        let (tx, rx) = mpsc::channel();
+        self.chat_running = Some(ChatRunning { rx, pieces: 0, cancelled: Arc::default() });
+        move |piece| {
+            let event = piece.map_or_else(|| Event::Done(Ok(String::new())), |piece| Event::Delta(piece.into()));
+            tx.send(event).ok();
+        }
+    }
+
+    /// The same for one of the actions, which corrects the slides when it ends.
+    #[cfg(test)]
+    pub(crate) fn action_by_hand(&mut self) -> impl Fn(&str) + use<> {
+        let (tx, rx) = mpsc::channel();
+        let request = Request::FixSlides { slides: vec![] };
+        self.running = Some(Running { request, apply: Apply::Fix, rx, started_ms: 0.0, partial: String::new(), cancelled: Arc::default() });
+        move |piece| {
+            tx.send(Event::Delta(piece.into())).ok();
+        }
     }
 
     /// Starts one request on a worker thread. The prompts follow the system's language.
@@ -235,7 +302,7 @@ impl Ai {
         match spawn_stream(self.backend.clone(), ctx, connection, messages) {
             Ok((rx, cancelled)) => {
                 self.strip.begin();
-                self.chat_running = Some(ChatRunning { rx, cancelled });
+                self.chat_running = Some(ChatRunning { rx, pieces: 0, cancelled });
             }
             Err(error) => self.chat.finish(Err(error)),
         }
@@ -255,10 +322,13 @@ impl Ai {
         let mut deltas = String::new();
         let mut finished = None;
         {
-            let Some(running) = self.chat_running.as_ref() else { return };
+            let Some(running) = self.chat_running.as_mut() else { return };
             loop {
                 match running.rx.try_recv() {
-                    Ok(Event::Delta(delta)) => deltas.push_str(&delta),
+                    Ok(Event::Delta(delta)) => {
+                        running.pieces += 1;
+                        deltas.push_str(&delta);
+                    }
                     Ok(Event::Done(result)) => {
                         finished = Some(result);
                         break;
@@ -427,6 +497,10 @@ impl Ai {
 
     /// Stores the connection (the key in the keychain) and keeps it in use.
     fn save(&mut self, draft: ai_ui::ConnectionDraft, key: String) {
+        if self.store == Store::Detached {
+            self.connections.failed(DETACHED);
+            return;
+        }
         let app = Self::app();
         let connection = connection_of(&draft);
         if let Err(error) = connection.set_key(&app, &key) {
@@ -447,6 +521,11 @@ impl Ai {
     /// Asks the provider for its model list, on a worker thread (the key as typed, or the saved one).
     fn fetch_models(&mut self, ctx: &Context, draft: ai_ui::ConnectionDraft, key: String) {
         if self.fetching.is_some() {
+            return;
+        }
+        if self.store == Store::Detached {
+            // A blank key field would send the key of the person's keychain.
+            self.connections.failed(DETACHED);
             return;
         }
         let app = Self::app();
@@ -1237,7 +1316,8 @@ mod tests {
         let mut chat = ai_ui::ChatPanel::default();
         chat.set_policy(ai_ui::WindowPolicy { turns: ai_ui::Turns::LastN(8), total_budget_chars: BUDGET_CHARS });
         Ai {
-            backend: Arc::new(LiveBackend::new(AI_APP_ID, AI_APP_URL)),
+            store: Store::Detached,
+            backend: Arc::new(NoBackend),
             connection: None,
             settings_open: false,
             connections: ai_ui::ConnectionsPanel::default(),
@@ -1330,16 +1410,10 @@ mod tests {
             .collect()
     }
 
-    thread_local! {
-        /// How many times this thread read the user's connections store.
-        pub(super) static STORE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
     /// `cargo test` never reads the user's AI connections: an app built for a test, with the chat
     /// open and drawn, leaves the store alone (a screenshot can't show the user's model).
     #[test]
     fn the_tests_never_read_the_users_connections() {
-        STORE_READS.with(|reads| reads.set(0));
         let mut app = crate::SlideApp::new(deck(), crate::Services::default());
         assert!(app.ai.connection.is_none(), "no connection until the app's start reads the store");
         app.ai.chat_open = true;
@@ -1351,15 +1425,28 @@ mod tests {
             app,
         );
         h.run_steps(4);
-        assert_eq!(STORE_READS.with(std::cell::Cell::get), 0, "a test read the user's AI connections");
+        assert!(h.state().ai.connection.is_none() && h.state().ai.store == Store::Detached);
     }
 
-    /// The user's store is read in one place only (`Ai::load`, which the test above counts): a second
-    /// direct read outside the tests would slip past the counter.
+    /// An app made without the user's store keeps nothing of what its connections form is given, asks
+    /// no provider, and has no model behind a connection a test gave it.
+    #[test]
+    fn an_app_without_a_store_saves_and_asks_nothing() {
+        let mut ai = Ai { settings_open: true, ..Default::default() };
+        let connection = Connection { id: "t".into(), provider: "custom".into(), label: "T".into(), base_url: String::new(), model: "m".into() };
+        ai.save(draft_of(&connection), "typed".into());
+        assert!(ai.connection.is_none() && ai.settings_open, "saved with no store");
+        ai.fetch_models(&Context::default(), draft_of(&connection), String::new());
+        assert!(ai.fetching.is_none(), "asked a provider with no store");
+        assert_eq!(ai.backend.stream(&connection, &[], &mut |_: &str| {}), Err(DETACHED.to_string()));
+        assert_eq!(ai.backend.models(&connection), Err(DETACHED.to_string()));
+    }
+
+    /// The user's store is read in one place only, `Ai::use_user_store`.
     #[test]
     fn the_store_is_read_in_one_place() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        assert_eq!(production_count(&src, "Connection::load_all("), 1, "the store is read only by `Ai::load`");
+        assert_eq!(production_count(&src, "Connection::load_all("), 1, "the store is read only by `Ai::use_user_store`");
     }
 
     /// How many times `needle` appears in the crate's sources outside the tests: test files

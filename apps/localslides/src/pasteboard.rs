@@ -35,10 +35,11 @@ mod tests {
     use std::borrow::Cow;
 
     /// Puts HTML and a 1×1 picture on the macOS pasteboard and reads them back.
-    /// Restores whatever plain text was there. Other platforms return immediately.
+    /// Only on a machine of the CI: anywhere else the pasteboard is a person's, and the plain text
+    /// put back at the end is not all it may have held.
     #[test]
     fn html_and_a_picture_round_trip_on_macos() {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(target_os = "macos") || std::env::var_os("CI").is_none() {
             return;
         }
         let previous = arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok());
