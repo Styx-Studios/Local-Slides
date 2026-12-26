@@ -33,8 +33,10 @@
 - **Present:** transitions including Morph; entrance, emphasis, exit and motion-path animations,
   with builds by paragraph, word or letter; full-screen show; presenter view; a pen; rehearsed
   timings; media playback.
-- **Keep the work:** AutoRecover brings unsaved presentations back on the next start, and a crash
-  guard reports a panic instead of the window disappearing.
+- **Keep the work:** AutoRecover copies each unsaved presentation every few minutes, and once more
+  when Windows signs out or shuts down; the next start opens the copies. What you did after the last
+  copy is lost in a crash or a power cut. A crash guard reports a panic instead of the window
+  disappearing.
 - **Automate:** every action is a command with a stable id, dispatched by the app, by
   `localslides-cli`, by a JSON control channel and by an MCP server for AI agents
   ([docs/mcp.md](docs/mcp.md)).
@@ -89,14 +91,15 @@ back, and the AI never writes the file itself.
 ## Network and privacy
 
 - Your presentations stay on your computer; the app has no server of its own.
-- The app asks GitHub for a newer version when it starts (there is no setting to turn this off yet).
-  The download is checked against the release's SHA-256 before anything is installed.
+- The app asks GitHub for a newer version when it starts; "Check for updates at startup" in
+  File › Settings turns that off. The download is checked against the release's SHA-256 before anything is installed.
 - The [AI tab](#ai-optional) talks only to the endpoint you configure, and only when you use it.
 - Automation is local. `localslides-cli` and the MCP server run on your machine, and the app's JSON
   control channel exists only if you start the app with `--control <port>` (or set
   `LOCALSLIDES_CONTROL_PORT`); it listens on `127.0.0.1` only and requires a token. The app makes a
-  random one at start and writes it to a file only your user can read (`%USERPROFILE%\.localslides\control-<port>.token`
-  on Windows, `$XDG_RUNTIME_DIR/localslides/` or `~/.cache/localslides/` elsewhere), or uses the one
+  random one at start and writes it to a file in your own profile (`%USERPROFILE%\.localslides\control-<port>.token`
+  on Windows, with the permissions of your user folder; `$XDG_RUNTIME_DIR/localslides/` or
+  `~/.cache/localslides/` elsewhere, where only you can read it), or uses the one
   you choose with `LOCALSLIDES_CONTROL_TOKEN` or `--control-token`. `localslides-cli` reads it from
   the same places. A script that talks to the port directly must send
   `{"id":0,"method":"auth","params":{"token":"…"}}` as its first line; a connection that doesn't is
@@ -105,11 +108,12 @@ back, and the AI never writes the file itself.
 
 ## Download
 
-Windows x64: an `.msi` for all users (into `Program Files\Local Slides`, needs administrator
+Windows 10 version 1709 or later, 64-bit: an `.msi` for all users (into `Program Files\Local Slides`, needs administrator
 rights), a `-user` `.msi` for the current account only (into `%LOCALAPPDATA%\Programs`, no UAC
 prompt; pick one of the two), or a portable `.zip`. The installer makes Local Slides the default
 app for `.deckcraft` and an "Open with" choice for `.pptx`, `.potx` and `.ppsx`; it never takes
-those file types over from PowerPoint.
+those file types over from PowerPoint. Without a graphics card that DirectX 12 or OpenGL can use,
+the processor draws the window, more slowly; if nothing can draw it, the app says so and does not open.
 
 Linux x86_64: `.AppImage`, `.deb`, `.rpm`, Arch `.pkg.tar.zst` or `.tar.gz`, plus a
 `localslides-cli` tarball for a machine without a desktop. All in

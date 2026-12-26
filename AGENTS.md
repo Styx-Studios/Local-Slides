@@ -69,6 +69,40 @@ for `--connect`; `run --script` (alias of `--cmd-file`) accepts JSON Lines or an
 `commands --search TEXT` filters the catalog. The `--automation-read-root/write-root` flags are
 repeatable (multi-root, as in deckcraft). Docs: `docs/mcp.md`.
 
+## Opening the window (`apps/localslides/src/main.rs`)
+- **The first statement of `main` answers the OpenGL probe**, and nothing may come before it: the copy of the app
+  that tries the driver runs `main` down to there. A test checks the source, and `tests/it/opengl_probe_copy.rs`
+  runs the copy. Then the command line (`args.rs`): what only prints or is refused (an unknown option, exit
+  code 2) ends before any folder, log or window; `tests/it/command_line.rs` holds it to that in a profile of its own.
+- **`craft_platform::graphics::Launch`** opens the window: on Windows it chooses the backends (`WGPU_BACKEND` decides
+  alone) and starts a second time when the first finds no graphics. When nothing opens it says so in the language of
+  the settings, the exit code is not 0, and `logs/graphics.log` in the settings folder has the record.
+- **Settings** (`crates/ui-egui/src/settings.rs`) are merged into the file a moment after they change, when the
+  system's session ends and at exit, under a lock and through a temporary file: what another copy of the app saved is kept.
+- **No test reaches the system of whoever runs it**: an app is made without the updater's folders and the AI's
+  connections, and only `main` calls `SlideApp::use_system` (`crates/ui-egui/src/system.rs`). `system_tests.rs` reads
+  the sources and lists the files that may name each way to the system.
+
+## Closing the app (`crates/ui-egui/src/closing.rs`)
+- **An update** closes every window through the normal quit, whose question covers presentations alone, so it waits
+  while `holds_open_work` says so: an unsaved presentation; text typed in a field that has not reached the
+  presentation; in any window, a slide show or a dialog that takes something (`ONLY_SHOW` lists those that don't; a
+  new dialog holds until it is placed there); a file being read; the name of a shape or section; a reply in the Comments
+  pane; a freeform being drawn; the button of the mouse down or a text field with the keyboard; the AI's dialogs,
+  connections and answers. An answer that says nothing new for 10 minutes stops counting. Not held, and lost: a
+  question typed to the assistant whose field no longer has the keyboard, and the chat itself.
+- **Under a modal** (the update's card, a dialog) the keyboard is the modal's: what reads keys outside a field asks
+  `widgets::key_pressed`, `enter_pressed` or `modal_open`, and `widgets::left_field` tells a field that lost the
+  keyboard to a modal from one the person left. New fields, dialogs and shortcuts use them.
+- **The question about saving** is opened by `ask_to_save` alone, which puts the update's offer away: it is drawn over all.
+- **The end of the Windows session** asks nothing and writes no file of the person's: `apps/localslides/src/recovery.rs`
+  writes an AutoRecover copy of every unsaved presentation of every window, on a thread, and waits 1.5 seconds at most
+  in each of the two phases. Text still in a field (notes, outline, SmartArt, properties) goes into the copy alone. The
+  next start opens the copies as unsaved presentations, one that ended the app twice stays closed and a message says
+  where it is. A lock tells the copies of a running app from those of one that ended, and nobody deletes another's.
+  Not in a copy: what is typed in a dialog, a name or a reply to a comment, and the undo history.
+  `LOCALSLIDES_NO_RECOVERY` turns all of it off.
+
 ## Build
 ```
 cargo build --locked          # debug

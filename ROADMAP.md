@@ -13,7 +13,9 @@ the path to "ready for real work".
 - **PPTX fidelity.** The round-trip corpus is only decks we authored ourselves: checking against
   PowerPoint renderings and third-party decks is missing; media options still get lost in a
   round-trip.
-- **Stability.** The app does not open on some Windows GPUs (Vulkan enumeration).
+- **Recovery.** Between two AutoRecover copies a crash or a power cut loses what was not saved, and
+  encoding the timed copy still happens on the thread of the interface. A copy that makes the app crash is
+  tried twice and then left on the disk, with a message that says where.
 - **Images.** SVG does not render (EMF/WMF do); pasting an image on Windows fails in some cases.
 - **Animations.** The panel covers part of PowerPoint's effects (timeline and Play From already
   exist).
